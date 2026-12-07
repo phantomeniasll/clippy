@@ -37,17 +37,58 @@ export function getLegacyModelsDir(): string {
   return path.join(app.getPath("userData"), "models");
 }
 
+const REPO_PATTERN = /^[\w.-]+\/[\w.-]+$/;
+const COMMIT_PATTERN = /^[0-9a-f]{40}$/;
+const SHA256_PATTERN = /^[0-9a-f]{64}$/;
+
+/**
+ * Repository names, commits, hashes and file paths come from the catalog,
+ * the stored model list or the Hugging Face API. Validate them before they
+ * become file system paths so nothing can point outside the hub cache.
+ */
+function assertSafeFile(file: HfFile) {
+  const parts = file.path.split("/");
+  if (
+    !REPO_PATTERN.test(file.repo) ||
+    file.repo.split("/").some((part) => part === "." || part === "..") ||
+    !COMMIT_PATTERN.test(file.revision) ||
+    (file.sha256 !== undefined && !SHA256_PATTERN.test(file.sha256)) ||
+    path.posix.isAbsolute(file.path) ||
+    parts.some((part) => part === "" || part === "." || part === "..")
+  ) {
+    throw new Error(
+      `Refusing unsafe model file reference: ${file.repo}/${file.path}`,
+    );
+  }
+}
+
 function getRepoDir(repo: string): string {
   return path.join(getHubCacheDir(), `models--${repo.replace("/", "--")}`);
 }
 
 function getSnapshotPath(file: HfFile, revision = file.revision): string {
+  assertSafeFile(file);
+  if (!COMMIT_PATTERN.test(revision)) {
+    throw new Error(`Invalid snapshot revision: ${revision}`);
+  }
   return path.join(getRepoDir(file.repo), "snapshots", revision, file.path);
 }
 
 function getBlobPath(file: HfFile): string | undefined {
+  assertSafeFile(file);
   if (!file.sha256) return undefined;
   return path.join(getRepoDir(file.repo), "blobs", file.sha256);
+}
+
+/** Snapshot folders on disk, ignoring anything that is not a commit. */
+function listSnapshotRevisions(file: HfFile): string[] {
+  try {
+    return fs
+      .readdirSync(path.join(getRepoDir(file.repo), "snapshots"))
+      .filter((revision) => COMMIT_PATTERN.test(revision));
+  } catch {
+    return [];
+  }
 }
 
 function getLegacyPath(file: HfFile): string {
@@ -71,17 +112,19 @@ function hasExpectedSize(filePath: string, size: number): boolean {
  * then any other snapshot of the repository, then Clippy's legacy folder.
  */
 export function findCachedFile(file: HfFile): string | undefined {
+  try {
+    assertSafeFile(file);
+  } catch {
+    // Not resolved to a commit yet, or unsafe: nothing usable on disk.
+    return undefined;
+  }
+
   const pinned = getSnapshotPath(file);
   if (hasExpectedSize(pinned, file.size)) return pinned;
 
-  const snapshotsDir = path.join(getRepoDir(file.repo), "snapshots");
-  try {
-    for (const revision of fs.readdirSync(snapshotsDir)) {
-      const candidate = getSnapshotPath(file, revision);
-      if (hasExpectedSize(candidate, file.size)) return candidate;
-    }
-  } catch {
-    // No snapshots for this repository yet.
+  for (const revision of listSnapshotRevisions(file)) {
+    const candidate = getSnapshotPath(file, revision);
+    if (hasExpectedSize(candidate, file.size)) return candidate;
   }
 
   const blob = getBlobPath(file);
@@ -96,10 +139,9 @@ export function findCachedFile(file: HfFile): string | undefined {
 }
 
 export function getPartialBytes(file: HfFile): number {
-  const blob = getBlobPath(file);
-  if (!blob) return 0;
   try {
-    return fs.statSync(`${blob}.incomplete`).size;
+    const blob = getBlobPath(file);
+    return blob ? fs.statSync(`${blob}.incomplete`).size : 0;
   } catch {
     return 0;
   }
@@ -141,6 +183,8 @@ export async function downloadToCache(
   file: HfFile,
   callbacks: DownloadCallbacks,
 ): Promise<string> {
+  // Fail fast on bad references instead of retrying them.
+  assertSafeFile(file);
   const existing = findCachedFile(file);
   if (existing) return existing;
   if (!file.sha256) throw new Error(`Missing checksum for ${file.path}`);
@@ -279,14 +323,8 @@ async function hashExisting(
 export function deleteCachedFile(file: HfFile) {
   const blob = getBlobPath(file);
   const snapshotsDir = path.join(getRepoDir(file.repo), "snapshots");
-  let revisions: string[] = [];
-  try {
-    revisions = fs.readdirSync(snapshotsDir);
-  } catch {
-    revisions = [];
-  }
 
-  for (const revision of revisions) {
+  for (const revision of listSnapshotRevisions(file)) {
     const snapshotPath = getSnapshotPath(file, revision);
     let stats: fs.Stats;
     try {

@@ -136,7 +136,7 @@ export async function resolveFileMetadata(file: HfFile): Promise<HfFile> {
     directory === "." ? "" : directory,
   );
   const entry = tree.find((item) => item.path === file.path);
-  if (!entry?.lfs?.oid) {
+  if (!entry?.lfs?.oid || !/^[0-9a-f]{64}$/.test(entry.lfs.oid)) {
     throw new Error(`Could not find ${file.path} in ${file.repo}`);
   }
   return {
@@ -183,7 +183,9 @@ async function getCommit(repo: string, revision: string): Promise<string> {
   const body = await hubApi<{ sha?: string }>(
     `models/${repo}/revision/${encodeURIComponent(revision)}`,
   );
-  if (!body.sha) throw new Error(`Could not resolve ${repo}@${revision}`);
+  if (!body.sha || !/^[0-9a-f]{40}$/.test(body.sha)) {
+    throw new Error(`Could not resolve ${repo}@${revision}`);
+  }
   return body.sha;
 }
 
