@@ -9,6 +9,72 @@ import { popupAppMenu } from "./menu";
 
 let mainWindow: BrowserWindow | undefined;
 
+const MAIN_WINDOW_SIZE = { width: 125, height: 100 };
+const SAVE_POSITION_DELAY_MS = 500;
+
+/**
+ * Returns where Clippy was last left, if that spot is still on a connected
+ * display. Otherwise the window manager places it as before.
+ */
+function getSavedMainWindowPosition(size: {
+  width: number;
+  height: number;
+}): { x: number; y: number } | undefined {
+  const saved = getStateManager().store.get("windowPosition");
+  if (!saved || !Number.isFinite(saved.x) || !Number.isFinite(saved.y)) {
+    return undefined;
+  }
+
+  const centerX = saved.x + size.width / 2;
+  const centerY = saved.y + size.height / 2;
+  const visible = screen.getAllDisplays().some(({ workArea }) => {
+    return (
+      centerX >= workArea.x &&
+      centerX <= workArea.x + workArea.width &&
+      centerY >= workArea.y &&
+      centerY <= workArea.y + workArea.height
+    );
+  });
+  return visible
+    ? { x: Math.round(saved.x), y: Math.round(saved.y) }
+    : undefined;
+}
+
+/**
+ * Saves Clippy's position after the user drags it. With fractional display
+ * scaling the restored position comes back a pixel or two off; saving that
+ * would make Clippy creep across the screen on every restart, so positions
+ * within a few pixels of the restored one are not saved.
+ */
+function rememberMainWindowPosition(
+  window: BrowserWindow,
+  restored?: { x: number; y: number },
+) {
+  let timer: NodeJS.Timeout | undefined;
+  const save = () => {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+    if (window.isDestroyed()) return;
+    const [x, y] = window.getPosition();
+    if (
+      restored &&
+      Math.abs(x - restored.x) <= 3 &&
+      Math.abs(y - restored.y) <= 3
+    ) {
+      return;
+    }
+    restored = undefined;
+    getStateManager().store.set("windowPosition", { x, y });
+  };
+
+  // "moved" only fires on macOS and Windows; "move" fires while dragging.
+  window.on("move", () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(save, SAVE_POSITION_DELAY_MS);
+  });
+  window.on("close", save);
+}
+
 /**
  * Get the main window
  *
@@ -32,10 +98,11 @@ export async function createMainWindow() {
   }
 
   const settings = getStateManager().store.get("settings");
+  const savedPosition = getSavedMainWindowPosition(MAIN_WINDOW_SIZE);
 
   mainWindow = new BrowserWindow({
-    width: 125,
-    height: 100,
+    ...MAIN_WINDOW_SIZE,
+    ...savedPosition,
     transparent: true,
     hasShadow: false,
     frame: false,
@@ -61,6 +128,8 @@ export async function createMainWindow() {
       path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`),
     );
   }
+
+  rememberMainWindowPosition(mainWindow, savedPosition);
 
   mainWindow.on("system-context-menu", (event) => {
     event.preventDefault();

@@ -1,205 +1,194 @@
-import type { DownloadState } from "./sharedState";
+/**
+ * Model types shared by the main process and the renderer.
+ *
+ * Every model runs on llama-server. Catalog and Hugging Face models are
+ * stored in the standard Hugging Face hub cache, so other tools on the
+ * system (llama-server -hf, huggingface-cli, …) see the same files.
+ */
 
-export interface Model {
-  name: string;
+export type RuntimePreset =
+  | "qwen4"
+  | "qwen3.8"
+  | "qwen3.6"
+  | "gemma4"
+  | "inkling2"
+  | "generic";
+
+/** Speculative decoding method. MTP is embedded unless a drafter is set. */
+export type SpeculativeKind = "mtp" | "dspark";
+
+/** A file in a Hugging Face model repository. Sizes are in bytes. */
+export interface HfFile {
+  repo: string;
+  /** Commit hash. Snapshot folders in the hub cache are named after it. */
+  revision: string;
+  path: string;
   size: number;
-  company?: string;
-  url?: string;
-  description?: string;
-  homepage?: string;
-  draftUrl?: string;
-  draftType?: "dspark";
-  mtpMode?: "embedded" | "draft";
-  mtpDraftTokens?: number;
-  runtimePreset?: "qwen3.8" | "inkling2";
-  custom?: boolean;
-  sourceRepo?: string;
-  storageFileName?: string;
+  sha256?: string;
 }
 
-export interface ManagedModel extends Model {
-  path: string;
-  draftPath?: string;
-  downloaded?: boolean;
-  downloadState?: DownloadState;
-  imported?: boolean;
+export interface CatalogQuant {
+  id: string;
+  label?: string;
+  /** Model files in load order. Split GGUFs list every part. */
+  files: HfFile[];
+  /** Overrides the family drafter (for example a QAT build's own head). */
+  drafter?: HfFile;
+  note?: string;
+}
+
+/** Qwen4's swappable per-layer n-gram ("engram") tables. */
+export interface NgramTable {
+  id: string;
+  file: HfFile;
+  /** Quants whose second split file already contains this table. */
+  bundledWith: string[];
+}
+
+export interface CatalogFamily {
+  id: string;
+  name: string;
+  company: string;
+  description: string;
+  homepage: string;
+  preset: RuntimePreset;
+  speculative: SpeculativeKind;
+  draftTokens: number;
+  defaultQuant: string;
+  quants: CatalogQuant[];
+  ngramTables?: NgramTable[];
+}
+
+export interface DownloadProgress {
+  state: "progressing" | "error";
+  receivedBytes: number;
+  totalBytes: number;
+  bytesPerSecond: number;
+  /** Which file is being fetched, e.g. "part 1/2" or "drafter". */
+  label?: string;
+  error?: string;
+}
+
+export interface ManagedModel {
+  id: string;
+  name: string;
+  source: "catalog" | "huggingface" | "file";
+  company?: string;
+  description?: string;
+  homepage?: string;
+  familyId?: string;
+  quant?: string;
+  /** Selected Qwen4 n-gram table when it replaces the bundled one. */
+  ngramTableId?: string;
+
+  /** Hugging Face files (catalog and huggingface sources). */
+  files: HfFile[];
+  drafter?: HfFile;
+  ngramTable?: HfFile;
+  /** Local files (file source), in load order. */
+  localPaths?: string[];
+  localDrafterPath?: string;
+
+  preset: RuntimePreset;
+  architecture?: string;
+  speculative?: SpeculativeKind;
+  speculativeEnabled: boolean;
+  draftTokens?: number;
+  /** Total download/disk size in bytes. */
+  size: number;
+
+  // Derived by the main process from the file system; never trusted on load.
+  downloaded: boolean;
+  resolvedPaths?: string[];
+  resolvedDrafterPath?: string;
+  resolvedNgramPath?: string;
+  /** Bytes already on disk in resumable partial downloads. */
+  partialBytes?: number;
+  download?: DownloadProgress;
 }
 
 export type ModelState = Record<string, ManagedModel>;
 
-export function usesLlamaServer(model?: Model): boolean {
-  return Boolean(model?.mtpMode || model?.runtimePreset);
-}
-
-export interface HuggingFaceModelFile {
-  repoId: string;
-  filename: string;
+/** A selectable quant from a pasted Hugging Face repository or link. */
+export interface HuggingFaceOption {
+  key: string;
+  label: string;
+  repo: string;
+  files: HfFile[];
+  drafter?: HfFile;
   size: number;
-  url: string;
 }
 
-const inkling2: Model = {
-  name: "Inkling 2 Mini (26B, Q4)",
-  company: "Thinking Machines Lab",
-  size: 16600,
-  url: "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/Mainline_Support/Inkling-2-Mini-UD-Q4_K_M.gguf_file",
-  storageFileName: "Inkling-2-Mini-UD-Q4_K_M.gguf",
-  runtimePreset: "inkling2",
-  description:
-    "Unsloth's 16.6 GB Q4_K_M quant. Loading this model requires mainline llama.cpp b12611 or newer.",
-  homepage: "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF",
-};
+export function catalogModelId(
+  familyId: string,
+  quantId: string,
+  ngramTableId?: string,
+): string {
+  return `catalog:${familyId}:${quantId}${ngramTableId ? `+${ngramTableId}` : ""}`;
+}
 
-export const BUILT_IN_MODELS: Model[] = [
-  inkling2,
-  {
-    ...inkling2,
-    name: "Inkling 2 Mini (26B, Q4 + DSpark)",
-    size: inkling2.size + 504,
-    draftUrl:
-      "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/7005eb3bf10e03aca23449baac79fdd0d105dd31/Mainline_Support/dspark-Inkling-2-Mini-Q8_0.gguf_file",
-    draftType: "dspark",
-    description:
-      "Shares the Q4_K_M model with the basic entry. Downloads an additional 504 MB Q8_0 drafter and enables DSpark when loaded.",
-  },
-  {
-    name: "Gemma 4 (26B A4B, Q4)",
-    company: "Google",
-    size: 16900,
-    url: "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
-    draftUrl:
-      "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/MTP/mtp-gemma-4-26B-A4B-it-Q8_0.gguf",
-    mtpMode: "draft",
-    mtpDraftTokens: 4,
-    description:
-      "Gemma 4's efficient 26B mixture-of-experts instruction model, with about 4B parameters active per token. One click downloads the Unsloth Q4_K_M target and its recommended Q8 MTP drafter.",
-    homepage: "https://ai.google.dev/gemma/docs/core",
-  },
-  {
-    name: "Qwen3.6 (35B A3B, Q4 MTP)",
-    company: "Qwen",
-    size: 22700,
-    url: "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
-    mtpMode: "embedded",
-    mtpDraftTokens: 2,
-    description:
-      "Qwen3.6's 35B mixture-of-experts model with about 3B parameters active per token. This balanced Unsloth Q4 quant includes its MTP head.",
-    homepage: "https://huggingface.co/Qwen/Qwen3.6-35B-A3B",
-  },
-  {
-    name: "Qwen3.6 (35B A3B, IQ2 MTP)",
-    company: "Qwen",
-    size: 11900,
-    url: "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-IQ2_M.gguf",
-    mtpMode: "embedded",
-    mtpDraftTokens: 2,
-    description:
-      "The smaller Unsloth IQ2_M quant of Qwen3.6 35B-A3B. It is roughly half the Q4 download size and includes the same MTP head, trading some quality for a much lower memory requirement.",
-    homepage: "https://huggingface.co/Qwen/Qwen3.6-35B-A3B",
-  },
-  {
-    name: "Qwen3.8 (27B, Q4 MTP)",
-    company: "Qwen",
-    size: 16500,
-    url: "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main/Qwen3.8-27B-UD-Q4_K_M.gguf",
-    mtpMode: "embedded",
-    mtpDraftTokens: 2,
-    runtimePreset: "qwen3.8",
-    description:
-      "Qwen3.8's dense 27B vision-language model in Unsloth's balanced Dynamic Q4_K_M quant. It includes embedded multi-token prediction and retains the stronger tool-calling behavior preferred for agentic and MCP-backed workflows.",
-    homepage: "https://huggingface.co/Qwen/Qwen3.8-27B",
-  },
-  {
-    name: "Qwen3.8 (27B, Q3 MTP)",
-    company: "Qwen",
-    size: 13100,
-    url: "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main/Qwen3.8-27B-UD-Q3_K_XL.gguf",
-    mtpMode: "embedded",
-    mtpDraftTokens: 2,
-    runtimePreset: "qwen3.8",
-    description:
-      "The smaller Unsloth Dynamic Q3 quant of Qwen3.8-27B. It includes embedded multi-token prediction and lowers the model download to about 13.1 GB, with some quality loss compared with Q4.",
-    homepage: "https://huggingface.co/Qwen/Qwen3.8-27B",
-  },
-  {
-    name: "Gemma 3 (1B)",
-    company: "Google",
-    size: 806,
-    url: "https://huggingface.co/unsloth/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf",
-    description:
-      "Gemma 3, Google's new state-of-the-art models come in 1B, 4B, 12B, and 27B sizes. Gemma 3 has a 128K context window, and multilingual support.",
-  },
-  {
-    name: "Gemma 3 (4B)",
-    company: "Google",
-    size: 2490,
-    url: "https://huggingface.co/unsloth/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q3_K_M.gguf",
-    description:
-      "Gemma 3, Google's new state-of-the-art models come in 1B, 4B, 12B, and 27B sizes. Gemma 3 has a 128K context window, and multilingual support.",
-  },
-  {
-    name: "Gemma 3 (12B)",
-    company: "Google",
-    size: 5600,
-    url: "https://huggingface.co/unsloth/gemma-3-12b-it-GGUF/resolve/main/gemma-3-12b-it-Q3_K_M.gguf",
-    description:
-      "Gemma 3,Google's new state-of-the-art models come in 1B,4B,12B,and 27B sizes. Gemma 3 has a 128K context window,and multilingual support.",
-  },
-  {
-    name: "Gemma 3 (27B)",
-    company: "Google",
-    size: 12500,
-    url: "https://huggingface.co/unsloth/gemma-3-27b-it-GGUF/resolve/main/gemma-3-27b-it-Q3_K_M.gguf",
-    description:
-      "Gemma 3,Google's new state-of-the-art models come in 1B,4B,12B,and 27B sizes. Gemma 3 has a 128K context window, and multilingual support.",
-  },
-  {
-    name: "Phi-4 Mini (3.8B)",
-    company: "Microsoft",
-    size: 2490,
-    url: "https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF/resolve/main/Phi-4-mini-instruct-Q4_K_M.gguf",
-    description:
-      "Phi-4-mini is a 3.8B parameter model and a dense, decoder-only transformer featuring grouped-query attention, 200,000 vocabulary, and shared input-output embeddings, designed for speed and efficiency. Despite its compact size, it continues outperforming larger models in text-based tasks, including reasoning, math, coding, instruction-following, and function-calling. Supporting sequences up to 128,000 tokens, it delivers high accuracy and scalability, making it a powerful solution for advanced AI applications.",
-    homepage:
-      "https://azure.microsoft.com/en-us/blog/empowering-innovation-the-next-generation-of-the-phi-family/",
-  },
-  {
-    name: "Qwen3 (4B)",
-    company: "Qwen",
-    size: 2500,
-    url: "https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
-    description:
-      "Qwen3 is the latest generation of large language models in Qwen series, offering a comprehensive suite of dense and mixture-of-experts (MoE) models. Built upon extensive training, Qwen3 delivers groundbreaking advancements in reasoning, instruction-following, agent capabilities, and multilingual support, with the following key features",
-    homepage: "https://qwenlm.github.io/blog/qwen3/",
-  },
-  {
-    name: "Llama 3.2 (1B Instruct)",
-    company: "Meta",
-    size: 808,
-    url: "https://huggingface.co/unsloth/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
-    description:
-      "The Llama 3.2 collection of multilingual large language models (LLMs) is a collection of pretrained and instruction-tuned generative models in 1B and 3B sizes (text in/text out). The Llama 3.2 instruction-tuned text only models are optimized for multilingual dialogue use cases, including agentic retrieval and summarization tasks. They outperform many of the available open source and closed chat models on common industry benchmarks.",
-    homepage:
-      "https://ai.meta.com/blog/llama-3-2-connect-2024-vision-edge-mobile-devices/",
-  },
-  {
-    name: "Llama 3.2 (3B Instruct)",
-    company: "Meta",
-    size: 2020,
-    url: "https://huggingface.co/unsloth/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
-    description:
-      "The Llama 3.2 collection of multilingual large language models (LLMs) is a collection of pretrained and instruction-tuned generative models in 1B and 3B sizes (text in/text out). The Llama 3.2 instruction-tuned text only models are optimized for multilingual dialogue use cases, including agentic retrieval and summarization tasks. They outperform many of the available open source and closed chat models on common industry benchmarks.",
-    homepage:
-      "https://ai.meta.com/blog/llama-3-2-connect-2024-vision-edge-mobile-devices/",
-  },
-  {
-    name: "Llama 3.2 (3B Instruct)",
-    company: "Meta",
-    size: 2020,
-    url: "https://huggingface.co/unsloth/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
-    description:
-      "The Llama 3.2 collection of multilingual large language models (LLMs) is a collection of pretrained and instruction-tuned generative models in 1B and 3B sizes (text in/text out). The Llama 3.2 instruction-tuned text only models are optimized for multilingual dialogue use cases, including agentic retrieval and summarization tasks. They outperform many of the available open source and closed chat models on common industry benchmarks.",
-    homepage:
-      "https://ai.meta.com/blog/llama-3-2-connect-2024-vision-edge-mobile-devices/",
-  },
-];
+export function presetForArchitecture(architecture?: string): RuntimePreset {
+  switch (architecture) {
+    case "qwen4exp":
+      return "qwen4";
+    case "qwen35":
+      return "qwen3.8";
+    case "qwen35moe":
+      return "qwen3.6";
+    case "gemma4":
+      return "gemma4";
+    case "inkling2":
+    case "inkling2_loop":
+      return "inkling2";
+    default:
+      return "generic";
+  }
+}
+
+export function formatBytes(bytes: number): string {
+  if (!bytes) return "size unknown";
+  if (bytes < 1e9) return `${Math.round(bytes / 1e6).toLocaleString()} MB`;
+  return `${(bytes / 1e9).toFixed(1)} GB`;
+}
+
+export type MemoryFit = "fits" | "tight" | "too-big";
+
+/**
+ * Rough working-set estimate for an APU that shares system RAM with the GPU.
+ * Qwen4's n-gram table is memory-mapped on the CPU and only touched rows are
+ * paged in, so it counts for a fraction of its size.
+ */
+export function estimateMemoryBytes(
+  files: HfFile[],
+  options: { drafter?: HfFile; preset?: RuntimePreset; ngramTable?: HfFile },
+): number {
+  const ngramFiles =
+    options.preset === "qwen4"
+      ? options.ngramTable
+        ? [options.ngramTable]
+        : files.slice(1)
+      : [];
+  const resident = files
+    .filter((file) => !ngramFiles.includes(file))
+    .reduce((total, file) => total + file.size, 0);
+  const ngram = ngramFiles.reduce((total, file) => total + file.size, 0);
+  const overhead = 1.5e9;
+  return resident + ngram * 0.15 + (options.drafter?.size || 0) + overhead;
+}
+
+export function getMemoryFit(
+  requiredBytes: number,
+  totalMemoryBytes: number,
+): MemoryFit {
+  if (!totalMemoryBytes) return "fits";
+  // Leave room for the desktop, Electron and the browser.
+  if (requiredBytes <= totalMemoryBytes * 0.75) return "fits";
+  if (requiredBytes <= totalMemoryBytes * 0.9) return "tight";
+  return "too-big";
+}
+
+export const MEMORY_FIT_LABELS: Record<MemoryFit, string> = {
+  fits: "✅ fits",
+  tight: "⚠ tight",
+  "too-big": "❌ too big",
+};

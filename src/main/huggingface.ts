@@ -1,26 +1,21 @@
 import path from "path";
 
-import { HuggingFaceModelFile } from "../models";
+import { HfFile, HuggingFaceOption } from "../models";
+import { getHuggingFaceToken } from "./hf-cache";
 
-type HuggingFaceSibling = {
-  rfilename?: string;
+type TreeEntry = {
+  type?: string;
+  path?: string;
   size?: number;
-  lfs?: { size?: number };
-};
-
-type HuggingFaceModelResponse = {
-  id?: string;
-  siblings?: HuggingFaceSibling[];
-  error?: string;
+  oid?: string;
+  lfs?: { oid?: string; size?: number };
 };
 
 type ParsedSource = {
-  repoId: string;
+  repo: string;
+  revision: string;
   requestedQuant?: string;
-  directFile?: {
-    filename: string;
-    url: string;
-  };
+  directPath?: string;
 };
 
 const HUGGING_FACE_HOSTS = new Set([
@@ -28,109 +23,186 @@ const HUGGING_FACE_HOSTS = new Set([
   "www.huggingface.co",
   "hf.co",
 ]);
+const SPLIT_PATTERN = /-(\d{5})-of-(\d{5})\.gguf$/i;
 
+/**
+ * Turns a pasted repository name, repository link, `owner/repo:quant`, or a
+ * direct GGUF link into downloadable quants. Split GGUFs become one option,
+ * and a matching MTP or DSpark drafter in the repository is attached.
+ */
 export async function resolveHuggingFaceSource(
   source: string,
-): Promise<HuggingFaceModelFile[]> {
+): Promise<HuggingFaceOption[]> {
   const parsed = parseHuggingFaceSource(source);
-
-  if (parsed.directFile) {
+  const commit = await getCommit(parsed.repo, parsed.revision);
+  const tree = await getTree(parsed.repo, commit);
+  const files = tree.flatMap((entry): HfFile[] => {
+    if (entry.type !== "file" || !entry.path) return [];
     return [
       {
-        repoId: parsed.repoId,
-        filename: parsed.directFile.filename,
-        size: await getRemoteFileSize(parsed.directFile.url),
-        url: parsed.directFile.url,
+        repo: parsed.repo,
+        revision: commit,
+        path: entry.path,
+        size: entry.lfs?.size ?? entry.size ?? 0,
+        sha256: entry.lfs?.oid,
       },
     ];
+  });
+
+  const drafter = pickDrafter(files);
+  const groups = new Map<string, HfFile[]>();
+  for (const file of files) {
+    // .gguf_file is Unsloth's "hidden from scanners" suffix; only accept it
+    // when the user linked that exact file.
+    const runnable =
+      isRunnableGguf(file.path) ||
+      (file.path === parsed.directPath && /\.gguf_file$/i.test(file.path));
+    if (!runnable) continue;
+    const key = file.path.replace(SPLIT_PATTERN, "");
+    groups.set(key, [...(groups.get(key) || []), file]);
   }
 
-  const response = await fetch(
-    `https://huggingface.co/api/models/${encodeRepoId(parsed.repoId)}?blobs=true`,
-  );
-  const body = (await response
-    .json()
-    .catch(() => ({}))) as HuggingFaceModelResponse;
+  const options: HuggingFaceOption[] = [];
+  for (const [key, parts] of groups) {
+    parts.sort((left, right) => left.path.localeCompare(right.path));
+    const split = parts[0].path.match(SPLIT_PATTERN);
+    if (split && parts.length !== Number(split[2])) continue;
+    if (parts.some((part) => !part.sha256)) continue;
+    if (
+      parsed.directPath &&
+      !parts.some((part) => part.path === parsed.directPath)
+    ) {
+      continue;
+    }
+    if (
+      parsed.requestedQuant &&
+      !normalize(key).includes(normalize(parsed.requestedQuant))
+    ) {
+      continue;
+    }
 
-  if (!response.ok) {
-    throw new Error(
-      body.error ||
-        `Hugging Face returned HTTP ${response.status} for ${parsed.repoId}`,
-    );
-  }
-
-  const files = (body.siblings || [])
-    .flatMap((sibling): HuggingFaceModelFile[] => {
-      const filename = sibling.rfilename;
-      if (!filename || !isRunnableGguf(filename)) return [];
-
-      return [
-        {
-          repoId: body.id || parsed.repoId,
-          filename,
-          size: bytesToMegabytes(sibling.lfs?.size ?? sibling.size ?? 0),
-          url: createResolveUrl(body.id || parsed.repoId, filename),
-        },
-      ];
-    })
-    .filter(
-      (file) =>
-        !parsed.requestedQuant ||
-        normalizeQuant(file.filename).includes(
-          normalizeQuant(parsed.requestedQuant),
-        ),
-    )
-    .sort((left, right) => {
-      if (!left.size) return 1;
-      if (!right.size) return -1;
-      return left.size - right.size;
+    const size = parts.reduce((total, part) => total + part.size, 0);
+    const name = path.posix.basename(key).replace(/\.gguf(_file)?$/i, "");
+    options.push({
+      key,
+      label: parts.length > 1 ? `${name} (${parts.length} parts)` : name,
+      repo: parsed.repo,
+      files: parts,
+      drafter,
+      size,
     });
+  }
 
-  if (files.length === 0) {
+  if (options.length === 0) {
     const suffix = parsed.requestedQuant
       ? ` matching "${parsed.requestedQuant}"`
       : "";
-    throw new Error(
-      `No runnable, single-file GGUF models${suffix} were found.`,
-    );
+    throw new Error(`No runnable GGUF models${suffix} were found.`);
   }
-
-  return files;
+  return options.sort((left, right) => left.size - right.size);
 }
 
-export function validateHuggingFaceModelFile(
-  file: HuggingFaceModelFile,
-): HuggingFaceModelFile {
-  const parsed = parseHuggingFaceSource(file.url);
-  if (!parsed.directFile || !isRunnableGguf(parsed.directFile.filename)) {
+/** Checks an option that came back from the renderer before downloading. */
+export function validateHuggingFaceOption(
+  option: HuggingFaceOption,
+): HuggingFaceOption {
+  const valid = (file: HfFile) =>
+    file.repo === option.repo &&
+    /^[0-9a-f]{40}$/.test(file.revision) &&
+    /^[0-9a-f]{64}$/.test(file.sha256 || "") &&
+    !file.path.split("/").includes("..") &&
+    /\.gguf(_file)?$/i.test(file.path);
+  if (!/^[\w.-]+\/[\w.-]+$/.test(option.repo)) {
+    throw new Error("Invalid Hugging Face repository");
+  }
+  if (option.files.length === 0 || !option.files.every(valid)) {
     throw new Error("Select a valid Hugging Face GGUF file");
   }
-
-  if (parsed.repoId.toLowerCase() !== file.repoId.toLowerCase()) {
-    throw new Error(
-      "The selected file does not belong to the specified repository",
-    );
+  if (option.drafter && !valid(option.drafter)) {
+    throw new Error("Invalid drafter file");
   }
+  return option;
+}
 
+/** Fills in the commit and checksum for a file known only by its path. */
+export async function resolveFileMetadata(file: HfFile): Promise<HfFile> {
+  const commit = /^[0-9a-f]{40}$/.test(file.revision)
+    ? file.revision
+    : await getCommit(file.repo, file.revision);
+  const directory = path.posix.dirname(file.path);
+  const tree = await getTree(
+    file.repo,
+    commit,
+    directory === "." ? "" : directory,
+  );
+  const entry = tree.find((item) => item.path === file.path);
+  if (!entry?.lfs?.oid) {
+    throw new Error(`Could not find ${file.path} in ${file.repo}`);
+  }
   return {
-    repoId: parsed.repoId,
-    filename: parsed.directFile.filename,
-    size: Math.max(0, Math.round(file.size)),
-    url: parsed.directFile.url,
+    ...file,
+    revision: commit,
+    size: entry.lfs.size ?? entry.size ?? file.size,
+    sha256: entry.lfs.oid,
   };
 }
 
-export function getHuggingFaceStorageFileName(
-  repoId: string,
-  filename: string,
-): string {
-  const repoPrefix = repoId.replace(/[^a-z0-9._-]+/gi, "--");
-  return `${repoPrefix}--${path.basename(filename)}`;
+function pickDrafter(files: HfFile[]): HfFile | undefined {
+  const candidates = files.filter((file) => {
+    const name = path.posix.basename(file.path).toLowerCase();
+    return (
+      /^(mtp|dspark)-.*\.gguf(_file)?$/.test(name) &&
+      !/bf16|f16|f32/.test(name) &&
+      Boolean(file.sha256)
+    );
+  });
+  // Prefer the Q8_0 head Unsloth recommends, then the smallest one.
+  return (
+    candidates.find((file) => /q8_0/i.test(file.path)) ||
+    candidates.sort((left, right) => left.size - right.size)[0]
+  );
+}
+
+async function hubApi<T>(apiPath: string): Promise<T> {
+  const token = getHuggingFaceToken();
+  const response = await fetch(`https://huggingface.co/api/${apiPath}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  const body = (await response.json().catch(() => ({}))) as T & {
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(
+      body.error || `Hugging Face returned HTTP ${response.status}`,
+    );
+  }
+  return body;
+}
+
+async function getCommit(repo: string, revision: string): Promise<string> {
+  const body = await hubApi<{ sha?: string }>(
+    `models/${repo}/revision/${encodeURIComponent(revision)}`,
+  );
+  if (!body.sha) throw new Error(`Could not resolve ${repo}@${revision}`);
+  return body.sha;
+}
+
+async function getTree(
+  repo: string,
+  commit: string,
+  directory = "",
+): Promise<TreeEntry[]> {
+  const suffix = directory
+    ? `/${directory.split("/").map(encodeURIComponent).join("/")}`
+    : "";
+  return hubApi<TreeEntry[]>(
+    `models/${repo}/tree/${commit}${suffix}?recursive=true`,
+  );
 }
 
 function parseHuggingFaceSource(source: string): ParsedSource {
   let input = source.trim();
-  if (!input) throw new Error("Enter a Hugging Face repository or GGUF URL");
+  if (!input) throw new Error("Enter a Hugging Face repository or link");
 
   if (
     !/^https?:\/\//i.test(input) &&
@@ -145,89 +217,54 @@ function parseHuggingFaceSource(source: string): ParsedSource {
       throw new Error("Only huggingface.co model links are supported");
     }
 
-    const parts = url.pathname.split("/").filter(Boolean);
+    const parts = url.pathname
+      .split("/")
+      .filter(Boolean)
+      .map((part) => decodeURIComponent(part));
     if (parts.length < 2) {
       throw new Error("The Hugging Face link is missing owner/repository");
     }
 
-    const repoId = `${parts[0]}/${parts[1]}`;
-    if ((parts[2] === "blob" || parts[2] === "resolve") && parts.length >= 5) {
-      const filename = decodeURIComponent(parts.slice(4).join("/"));
-      if (!filename.toLowerCase().endsWith(".gguf")) {
+    const repo = `${parts[0]}/${parts[1]}`;
+    const action = parts[2];
+    if ((action === "blob" || action === "resolve") && parts.length >= 5) {
+      const directPath = parts.slice(4).join("/");
+      if (!/\.gguf(_file)?$/i.test(directPath)) {
         throw new Error("The Hugging Face file must be a GGUF model");
       }
-
-      return {
-        repoId,
-        directFile: {
-          filename,
-          url: createResolveUrl(repoId, filename, parts[3]),
-        },
-      };
+      return { repo, revision: parts[3], directPath };
     }
-
-    return { repoId };
+    if (action === "tree" && parts[3]) {
+      return { repo, revision: parts[3] };
+    }
+    return { repo, revision: "main" };
   }
 
-  const match = input.match(/^([^/\s:]+)\/([^/\s:]+)(?::(.+))?$/);
+  const match = input.match(/^([\w.-]+)\/([\w.-]+)(?::(.+))?$/);
   if (!match) {
     throw new Error(
-      "Use owner/repository, owner/repository:quant, or a Hugging Face URL",
+      "Use owner/repository, owner/repository:quant, or a Hugging Face link",
     );
   }
-
   return {
-    repoId: `${match[1]}/${match[2]}`,
+    repo: `${match[1]}/${match[2]}`,
+    revision: "main",
     requestedQuant: match[3],
   };
 }
 
-function isRunnableGguf(filename: string): boolean {
-  const lower = filename.toLowerCase();
+function isRunnableGguf(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  const name = path.posix.basename(lower);
   return (
     lower.endsWith(".gguf") &&
-    !lower.includes("mmproj") &&
-    !lower.includes("imatrix") &&
-    !lower.includes("/mtp/") &&
-    !/-\d{5}-of-\d{5}\.gguf$/i.test(filename)
+    !name.includes("mmproj") &&
+    !name.includes("imatrix") &&
+    !/^(mtp|dspark)-/.test(name) &&
+    !lower.split("/").includes("mtp")
   );
 }
 
-function createResolveUrl(
-  repoId: string,
-  filename: string,
-  revision = "main",
-): string {
-  const encodedFilename = filename
-    .split("/")
-    .map((part) => encodeURIComponent(part))
-    .join("/");
-  return `https://huggingface.co/${encodeRepoId(repoId)}/resolve/${encodeURIComponent(revision)}/${encodedFilename}`;
-}
-
-function encodeRepoId(repoId: string): string {
-  return repoId
-    .split("/")
-    .map((part) => encodeURIComponent(part))
-    .join("/");
-}
-
-function normalizeQuant(value: string): string {
+function normalize(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, "");
-}
-
-async function getRemoteFileSize(url: string): Promise<number> {
-  try {
-    const response = await fetch(url, { method: "HEAD" });
-    if (!response.ok) return 0;
-    return bytesToMegabytes(
-      Number(response.headers.get("content-length")) || 0,
-    );
-  } catch {
-    return 0;
-  }
-}
-
-function bytesToMegabytes(bytes: number): number {
-  return bytes > 0 ? Math.round(bytes / (1024 * 1024)) : 0;
 }

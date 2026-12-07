@@ -2,21 +2,25 @@ import Store from "electron-store";
 
 import { getChatWindow, getMainWindow, setFont, setFontSize } from "./windows";
 import { IpcMessages } from "../ipc-messages";
-import { getModelManager, getModelPath, isModelOnDisk } from "./models";
+import os from "os";
+import { getModelManager, migrateLegacyModels } from "./models";
 import { EMPTY_SHARED_STATE, SettingsState, SharedState } from "../sharedState";
-import { BUILT_IN_MODELS } from "../models";
 import { getLogger } from "./logger";
 import { setupAppMenu } from "./menu";
 
 export class StateManager {
   public store = new Store<SharedState>({
-    defaults: {
-      ...EMPTY_SHARED_STATE,
-      models: getModelManager().getInitialRendererModelState(),
-    },
+    // modelsVersion has no default on purpose: a missing value marks a
+    // config from Clippy <= 0.4.3 that still needs migrating.
+    defaults: EMPTY_SHARED_STATE,
   });
 
-  constructor() {
+  /**
+   * Runs once after the singleton exists, because the model manager reads
+   * and writes this store.
+   */
+  public initialize() {
+    this.store.set("system", { totalMemory: os.totalmem() });
     this.ensureCorrectModelState();
     this.ensureCorrectSettingsState();
 
@@ -29,7 +33,7 @@ export class StateManager {
   }
 
   public updateModelState() {
-    this.store.set("models", getModelManager().getRendererModelState());
+    getModelManager().refresh();
   }
 
   private ensureCorrectSettingsState() {
@@ -39,9 +43,13 @@ export class StateManager {
     if (settings.selectedModel) {
       const model = this.store.get("models")[settings.selectedModel];
 
-      if (!model || !isModelOnDisk(model)) {
+      if (!model?.downloaded) {
         settings.selectedModel = undefined;
       }
+    }
+
+    if (settings.contextSize === undefined) {
+      settings.contextSize = 16384;
     }
 
     if (settings.topK === undefined) {
@@ -64,57 +72,33 @@ export class StateManager {
   }
 
   private ensureCorrectModelState() {
-    const models = this.store.get("models");
-
-    if (models === undefined || Object.keys(models).length === 0) {
-      this.store.set(
-        "models",
-        getModelManager().getInitialRendererModelState(),
+    if ((this.store.get("modelsVersion") ?? 1) < 2) {
+      const settings = this.store.get("settings");
+      const { renamed } = migrateLegacyModels(
+        (this.store.get("models") || {}) as Record<string, unknown>,
       );
-      return;
-    }
-
-    // Make sure we update the fs state for all models
-    for (const modelName of Object.keys(models)) {
-      const model = models[modelName];
-
-      if (model.imported) {
-        if (!isModelOnDisk(model)) {
-          delete models[modelName];
-        }
-      } else {
-        model.downloaded = getModelManager().getIsModelDownloaded(model);
-        model.path = getModelPath(model);
-      }
-    }
-
-    // Make sure all models from the constant are in state
-    for (const model of BUILT_IN_MODELS) {
-      if (!(model.name in models)) {
-        models[model.name] = getModelManager().getManagedModelFromModel(model);
-      } else {
-        models[model.name].description = model.description;
-        models[model.name].homepage = model.homepage;
-        models[model.name].size = model.size;
-        models[model.name].url = model.url;
-        models[model.name].draftUrl = model.draftUrl;
-        models[model.name].draftType = model.draftType;
-        models[model.name].draftPath = model.draftUrl
-          ? getModelManager().getManagedModelFromModel(model).draftPath
-          : undefined;
-        models[model.name].mtpMode = model.mtpMode;
-        models[model.name].mtpDraftTokens = model.mtpDraftTokens;
-        models[model.name].runtimePreset = model.runtimePreset;
-        models[model.name].custom = model.custom;
-        models[model.name].sourceRepo = model.sourceRepo;
-        models[model.name].storageFileName = model.storageFileName;
-        models[model.name].downloaded = getModelManager().getIsModelDownloaded(
-          models[model.name],
+      if (settings.selectedModel && renamed[settings.selectedModel]) {
+        this.store.set(
+          "settings.selectedModel",
+          renamed[settings.selectedModel],
         );
       }
+      if (settings.useMtp === false) {
+        for (const id of Object.values(renamed)) {
+          try {
+            getModelManager().setSpeculativeEnabled(id, false);
+          } catch {
+            // The model was not migrated.
+          }
+        }
+      }
+      this.store.set("modelsVersion", 2);
+      getLogger().info("Migrated model list", renamed);
     }
 
-    this.store.set("models", models);
+    // Recompute download state from disk; stale progress from a previous
+    // run is dropped.
+    getModelManager().refresh();
   }
 
   /**
@@ -177,6 +161,7 @@ let _stateManager: StateManager | null = null;
 export function getStateManager() {
   if (!_stateManager) {
     _stateManager = new StateManager();
+    _stateManager.initialize();
   }
 
   return _stateManager;

@@ -1,9 +1,11 @@
-import { clipboard, Data, ipcMain } from "electron";
+import { BrowserWindow, clipboard, Data, ipcMain } from "electron";
 import {
   toggleChatWindow,
   showChatWindow,
   maximizeChatWindow,
   minimizeChatWindow,
+  getChatWindow,
+  getMainWindow,
 } from "./windows";
 import { IpcMessages } from "../ipc-messages";
 import { getModelManager } from "./models";
@@ -16,8 +18,11 @@ import { getVersions } from "./helpers/getVersions";
 import { getClippyDebugInfo } from "./debug-clippy";
 import { getDebugManager } from "./debug";
 import { getLlamaServerManager } from "./llama-server";
-import { LlamaServerChatRequest } from "../types/interfaces";
-import { HuggingFaceModelFile } from "../models";
+import {
+  LlamaServerChatRequest,
+  LlamaServerStartOptions,
+} from "../types/interfaces";
+import { HuggingFaceOption } from "../models";
 
 export function setupIpcListeners() {
   // Window
@@ -32,36 +37,60 @@ export function setupIpcListeners() {
   ipcMain.handle(IpcMessages.APP_GET_VERSIONS, () => getVersions());
 
   // Model
-  ipcMain.handle(IpcMessages.DOWNLOAD_MODEL_BY_NAME, (_, name: string) =>
-    getModelManager().downloadModelByName(name),
+  ipcMain.handle(IpcMessages.DOWNLOAD_MODEL, (_, id: string) => {
+    // Downloads run in the background and report progress through state.
+    void getModelManager().downloadModel(id);
+  });
+  ipcMain.handle(IpcMessages.CANCEL_MODEL_DOWNLOAD, (_, id: string) =>
+    getModelManager().cancelDownload(id),
   );
-  ipcMain.handle(IpcMessages.REMOVE_MODEL_BY_NAME, (_, name: string) =>
-    getModelManager().removeModelByName(name),
+  ipcMain.handle(
+    IpcMessages.ENSURE_CATALOG_MODEL,
+    (_, familyId: string, quantId: string, ngramTableId?: string) =>
+      getModelManager().ensureCatalogModel(familyId, quantId, ngramTableId),
   );
-  ipcMain.handle(IpcMessages.DELETE_MODEL_BY_NAME, (_, name: string) =>
-    getModelManager().deleteModelByName(name),
+  ipcMain.handle(
+    IpcMessages.SET_MODEL_SPECULATIVE,
+    (_, id: string, enabled: boolean) =>
+      getModelManager().setSpeculativeEnabled(id, enabled),
+  );
+  ipcMain.handle(IpcMessages.REMOVE_MODEL, (_, id: string) =>
+    getModelManager().removeModel(id),
+  );
+  ipcMain.handle(IpcMessages.DELETE_MODEL, (_, id: string) =>
+    getModelManager().deleteModel(id),
   );
   ipcMain.handle(IpcMessages.DELETE_ALL_MODELS, () =>
     getModelManager().deleteAllModels(),
   );
-  ipcMain.handle(IpcMessages.ADD_MODEL_FROM_FILE, () =>
-    getModelManager().addModelFromFile(),
-  );
+  ipcMain.handle(IpcMessages.ADD_MODEL_FROM_FILE, (event) => {
+    // Parent the dialog to the visible Clippy window so it opens in front
+    // of the always-on-top windows instead of behind them.
+    const chatWindow = getChatWindow();
+    const parent =
+      (chatWindow?.isVisible() ? chatWindow : undefined) ||
+      BrowserWindow.fromWebContents(event.sender) ||
+      getMainWindow();
+    return getModelManager().addModelFromFile(parent || undefined);
+  });
   ipcMain.handle(IpcMessages.RESOLVE_HUGGING_FACE_SOURCE, (_, source: string) =>
     getModelManager().resolveHuggingFaceSource(source),
   );
   ipcMain.handle(
     IpcMessages.ADD_MODEL_FROM_HUGGING_FACE,
-    (_, file: HuggingFaceModelFile) =>
-      getModelManager().addModelFromHuggingFace(file),
+    (_, option: HuggingFaceOption) =>
+      getModelManager().addModelFromHuggingFace(option),
   );
   ipcMain.handle(
     IpcMessages.LLAMA_SERVER_START,
-    (_, modelName: string, enableMtp: boolean) =>
-      getLlamaServerManager().start(modelName, enableMtp),
+    (_, modelId: string, options?: LlamaServerStartOptions) =>
+      getLlamaServerManager().start(modelId, options),
   );
   ipcMain.handle(IpcMessages.LLAMA_SERVER_STOP, () =>
     getLlamaServerManager().stop(),
+  );
+  ipcMain.handle(IpcMessages.LLAMA_SERVER_LAST_ERROR, () =>
+    getLlamaServerManager().getLastError(),
   );
   ipcMain.handle(
     IpcMessages.LLAMA_SERVER_CHAT,

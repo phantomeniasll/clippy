@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { clippyApi } from "../clippyApi";
 import { useSharedState } from "../contexts/SharedStateContext";
-import { DEFAULT_SYSTEM_PROMPT } from "../../sharedState";
+import { CONTEXT_SIZES, DEFAULT_SYSTEM_PROMPT } from "../../sharedState";
 import type { ReasoningEffort } from "../../sharedState";
-import { Checkbox } from "./Checkbox";
 
 export const SettingsParameters: React.FC = () => {
   const { settings } = useSharedState();
@@ -12,7 +11,9 @@ export const SettingsParameters: React.FC = () => {
   );
   const [tempTopK, setTempTopK] = useState(settings.topK);
   const [tempTemperature, setTempTemperature] = useState(settings.temperature);
-  const [tempUseMtp, setTempUseMtp] = useState(settings.useMtp ?? true);
+  const [tempContextSize, setTempContextSize] = useState(
+    settings.contextSize ?? 16384,
+  );
   const [tempReasoningEffort, setTempReasoningEffort] =
     useState<ReasoningEffort>(settings.reasoningEffort ?? "xhigh");
 
@@ -24,7 +25,7 @@ export const SettingsParameters: React.FC = () => {
         tempSystemPrompt !== settings.systemPrompt ||
         tempTopK !== settings.topK ||
         tempTemperature !== settings.temperature ||
-        tempUseMtp !== settings.useMtp ||
+        tempContextSize !== settings.contextSize ||
         tempReasoningEffort !== settings.reasoningEffort;
 
       if (isNewSettings) {
@@ -33,7 +34,7 @@ export const SettingsParameters: React.FC = () => {
           systemPrompt: tempSystemPrompt,
           topK: tempTopK,
           temperature: tempTemperature,
-          useMtp: tempUseMtp,
+          contextSize: tempContextSize,
           reasoningEffort: tempReasoningEffort,
         });
       }
@@ -42,7 +43,7 @@ export const SettingsParameters: React.FC = () => {
     tempSystemPrompt,
     tempTopK,
     tempTemperature,
-    tempUseMtp,
+    tempContextSize,
     tempReasoningEffort,
   ]);
 
@@ -83,16 +84,25 @@ export const SettingsParameters: React.FC = () => {
       </fieldset>
       <fieldset style={{ marginTop: "20px" }}>
         <legend>Parameters</legend>
-        <Checkbox
-          id="useMtp"
-          label="Enable multi-token prediction (MTP) when supported"
-          checked={tempUseMtp}
-          onChange={setTempUseMtp}
-        />
+        <div className="field-row">
+          <label htmlFor="contextSize">Context size</label>
+          <select
+            id="contextSize"
+            value={tempContextSize}
+            onChange={(event) => setTempContextSize(Number(event.target.value))}
+          >
+            {CONTEXT_SIZES.map((size) => (
+              <option key={size} value={size}>
+                {size / 1024}K tokens
+              </option>
+            ))}
+          </select>
+        </div>
         <p>
-          Compatible Gemma 4, Qwen3.6, and Qwen3.8 models always use the modern
-          Vulkan llama.cpp backend. This option controls whether their MTP
-          acceleration is enabled.
+          How much of the conversation the model remembers. Larger contexts use
+          more memory; older messages are dropped automatically when a chat gets
+          longer. Applies the next time a model loads. Speculative decoding
+          (MTP) is set per model in the Model tab.
         </p>
         <div className="field-row">
           <label htmlFor="reasoningEffort">Reasoning effort</label>
@@ -110,8 +120,8 @@ export const SettingsParameters: React.FC = () => {
           </select>
         </div>
         <p>
-          Qwen3.8 applies these official reasoning presets per request. Extra
-          high is the model's default.
+          Qwen models apply their official reasoning presets per request. For
+          Qwen4, Medium maps to its "high" level.
         </p>
         <div className="field-row">
           <label htmlFor="topK">Top K</label>

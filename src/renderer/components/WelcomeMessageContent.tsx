@@ -1,17 +1,14 @@
 import React from "react";
 import { useBubbleView } from "../contexts/BubbleViewContext";
 import { useSharedState } from "../contexts/SharedStateContext";
-import { Progress } from "./Progress";
 import { isModelDownloading, isModelReady } from "../../helpers/model-helpers";
-import { prettyDownloadSpeed } from "../helpers/convert-download-speed";
+import { ModelDownloadStatus } from "./ModelDownloadStatus";
 
 export const WelcomeMessageContent: React.FC = () => {
   const { setCurrentView } = useBubbleView();
   const { models } = useSharedState();
 
-  // Find if any model is currently downloading
   const downloadingModel = Object.values(models || {}).find(isModelDownloading);
-  // Check if any model is ready
   const readyModel = Object.values(models || {}).find(isModelReady);
 
   return (
@@ -26,14 +23,14 @@ export const WelcomeMessageContent: React.FC = () => {
         art or satire.
       </p>
       <p>
-        This version of Clippy can run a Large Language Model (LLM) locally, so
-        that you can chat with it offline.
+        This version of Clippy runs Large Language Models (LLMs) locally with
+        llama.cpp, so you can chat with it offline. It supports models such as
+        Qwen4, Qwen3.8, Gemma 4 and Inkling 2, each in several sizes, and any
+        GGUF from Hugging Face or your disk.
       </p>
       <p>
-        It supports a variety of models, including Google's Gemma3, Meta's
-        Llama3, or Microsoft's Phi-4 Mini. We've already started downloading the
-        smallest model for you in the background. You can choose a bigger, more
-        powerful model in the settings.
+        We've started downloading a small model for you in the background. You
+        can choose a bigger, more powerful model in the settings.
       </p>
       <p>
         By the way, you can open or close this chat window by clicking right on
@@ -42,16 +39,7 @@ export const WelcomeMessageContent: React.FC = () => {
 
       {downloadingModel && (
         <div style={{ marginTop: "15px", marginBottom: "15px" }}>
-          <p>
-            Downloading {downloadingModel.name}... (
-            {prettyDownloadSpeed(
-              downloadingModel.downloadState?.currentBytesPerSecond || 0,
-            )}
-            /s)
-          </p>
-          <Progress
-            progress={downloadingModel.downloadState?.percentComplete || 0}
-          />
+          <ModelDownloadStatus model={downloadingModel} />
         </div>
       )}
 

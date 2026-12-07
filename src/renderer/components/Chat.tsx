@@ -1,12 +1,11 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { Message } from "./Message";
 import { ChatInput } from "./ChatInput";
 import { ANIMATION_KEYS_BRACKETS } from "../clippy-animation-helpers";
 import { useChat } from "../contexts/ChatContext";
-import { clippyApi, electronAi } from "../clippyApi";
+import { clippyApi } from "../clippyApi";
 import { useSharedState } from "../contexts/SharedStateContext";
-import { usesLlamaServer } from "../../models";
 
 export type ChatProps = {
   style?: React.CSSProperties;
@@ -29,18 +28,12 @@ export function Chat({ style }: ChatProps) {
   const [lastRequestUUID, setLastRequestUUID] = useState<string>(
     crypto.randomUUID(),
   );
-  const { settings, models } = useSharedState();
-  const selectedModel = settings.selectedModel
-    ? models[settings.selectedModel]
-    : undefined;
-  const useLlamaServerBackend = usesLlamaServer(selectedModel);
+  const { settings } = useSharedState();
+  const abortedRef = useRef(false);
 
   const handleAbortMessage = () => {
-    if (useLlamaServerBackend) {
-      void clippyApi.abortLlamaServerRequest(lastRequestUUID);
-    } else {
-      electronAi.abortRequest(lastRequestUUID);
-    }
+    abortedRef.current = true;
+    void clippyApi.abortLlamaServerRequest(lastRequestUUID);
   };
 
   const handleSendMessage = async (message: string) => {
@@ -64,6 +57,7 @@ export function Chat({ style }: ChatProps) {
     try {
       const requestUUID = crypto.randomUUID();
       setLastRequestUUID(requestUUID);
+      abortedRef.current = false;
 
       let fullContent = "";
       let filteredContent = "";
@@ -94,7 +88,7 @@ export function Chat({ style }: ChatProps) {
         setStreamingMessageContent(filteredContent);
       };
 
-      if (useLlamaServerBackend) {
+      {
         const response = await clippyApi.llamaServerChat(
           {
             requestUUID,
@@ -151,23 +145,17 @@ export function Chat({ style }: ChatProps) {
         };
         await addMessage(assistantMessage);
         if (!isChatWindowOpen) setAnswerReady(true);
-      } else {
-        const response = await window.electronAi.promptStreaming(message, {
-          requestUUID,
-        });
-
-        for await (const chunk of response) consumeChunk(chunk);
-
-        await addMessage({
-          id: crypto.randomUUID(),
-          content: filteredContent,
-          sender: "clippy",
-          createdAt: Date.now(),
-        });
-        if (!isChatWindowOpen) setAnswerReady(true);
       }
     } catch (error) {
       console.error(error);
+      if (!abortedRef.current && !isAbortError(error)) {
+        await addMessage({
+          id: crypto.randomUUID(),
+          content: `Sorry, something went wrong: ${getErrorMessage(error)}`,
+          sender: "clippy",
+          createdAt: Date.now(),
+        });
+      }
     } finally {
       setStreamingMessageContent("");
       setStreamingReasoningContent("");
@@ -225,4 +213,17 @@ function filterMessageContent(content: string): {
   }
 
   return { text, animationKey };
+}
+
+function getErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  // Electron prefixes errors thrown in the main process.
+  return message.replace(
+    /^Error invoking remote method '[^']+': (Error: )?/,
+    "",
+  );
+}
+
+function isAbortError(error: unknown): boolean {
+  return /abort/i.test(error instanceof Error ? error.message : String(error));
 }

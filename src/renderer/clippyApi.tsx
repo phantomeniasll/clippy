@@ -1,4 +1,3 @@
-import { ElectronLlmRenderer } from "@electron/llm";
 import { SharedState } from "../sharedState";
 import {
   ChatRecord,
@@ -8,12 +7,14 @@ import {
   LlamaServerChatChunk,
   LlamaServerChatRequest,
   LlamaServerChatResponse,
+  LlamaServerError,
+  LlamaServerStartOptions,
 } from "../types/interfaces";
 import { DebugState } from "../debugState";
 
 import type { BubbleView } from "./contexts/BubbleViewContext";
 import { Data } from "electron";
-import { HuggingFaceModelFile } from "../models";
+import { HuggingFaceOption } from "../models";
 
 export type ClippyApi = {
   // Window
@@ -28,14 +29,25 @@ export type ClippyApi = {
   popupAppMenu: () => void;
   // Models
   updateModelState: () => Promise<void>;
-  downloadModelByName: (name: string) => Promise<void>;
-  removeModelByName: (name: string) => Promise<void>;
-  deleteModelByName: (name: string) => Promise<boolean>;
+  downloadModel: (id: string) => Promise<void>;
+  cancelModelDownload: (id: string) => Promise<void>;
+  ensureCatalogModel: (
+    familyId: string,
+    quantId: string,
+    ngramTableId?: string,
+  ) => Promise<string>;
+  setModelSpeculative: (id: string, enabled: boolean) => Promise<void>;
+  removeModel: (id: string) => Promise<void>;
+  deleteModel: (id: string) => Promise<boolean>;
   deleteAllModels: () => Promise<boolean>;
   addModelFromFile: () => Promise<string | undefined>;
-  resolveHuggingFaceSource: (source: string) => Promise<HuggingFaceModelFile[]>;
-  addModelFromHuggingFace: (file: HuggingFaceModelFile) => Promise<string>;
-  startLlamaServer: (modelName: string, enableMtp: boolean) => Promise<void>;
+  resolveHuggingFaceSource: (source: string) => Promise<HuggingFaceOption[]>;
+  addModelFromHuggingFace: (option: HuggingFaceOption) => Promise<string>;
+  startLlamaServer: (
+    modelId: string,
+    options?: LlamaServerStartOptions,
+  ) => Promise<void>;
+  getLlamaServerLastError: () => Promise<LlamaServerError | null>;
   stopLlamaServer: () => Promise<void>;
   llamaServerChat: (
     request: LlamaServerChatRequest,
@@ -75,10 +87,8 @@ export type ClippyApi = {
 
 declare global {
   interface Window {
-    electronAi: ElectronLlmRenderer;
     clippy: ClippyApi;
   }
 }
 
 export const clippyApi = window["clippy"];
-export const electronAi = window["electronAi"];

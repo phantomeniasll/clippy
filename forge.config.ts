@@ -11,7 +11,6 @@ import { MakerRpm } from "@electron-forge/maker-rpm";
 import { VitePlugin } from "@electron-forge/plugin-vite";
 import { FusesPlugin } from "@electron-forge/plugin-fuses";
 import { FuseV1Options, FuseVersion } from "@electron/fuses";
-import { execSync } from "node:child_process";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const packageJson = require("./package.json");
@@ -43,13 +42,7 @@ const FLAGS = {
   APPLE_ID_PASSWORD: process.env.APPLE_ID_PASSWORD,
 };
 
-const EXTERNAL_DEPENDENCIES = [
-  "@electron/llm",
-  "node-llama-cpp",
-  "@node-llama-cpp/",
-  "electron-log",
-  ...getNodeLlamaBinaryDependenciesToKeep(),
-];
+const EXTERNAL_DEPENDENCIES = ["electron-log"];
 
 const windowsSign: any = {
   signToolPath: FLAGS.SIGNTOOL_PATH,
@@ -72,7 +65,7 @@ const config: ForgeConfig = {
       buildPath,
       _electronVersion,
       _platform,
-      arch,
+      _arch,
     ) => {
       const getItems = getItemsFromFolder(buildPath) ?? [];
 
@@ -97,15 +90,11 @@ const config: ForgeConfig = {
           }
         }
       }
-
-      await forceInstallNodeLlamaBinaries(buildPath, arch);
     },
   },
   packagerConfig: {
     electronZipDir: process.env.ELECTRON_ZIP_DIR,
-    asar: {
-      unpack: "**/node_modules/*node-llama-cpp*/**",
-    },
+    asar: true,
     ignore: (file) => {
       const filePath = file.toLowerCase().replace(/\\/g, "/");
       const result = {
@@ -121,7 +110,6 @@ const config: ForgeConfig = {
         "/Microsoft.Trusted.Signing.Client/",
         "/Microsoft.Windows.SDK.BuildTools/",
         "/website/",
-        ...getNodeLlamaBinaryDependenciesToIgnore().map((dep) => `/${dep}/`),
       ];
 
       const extensionsToIgnore = [
@@ -292,74 +280,6 @@ export default config;
  * Helper functions
  */
 
-/**
- * Get the optional dependencies of the node-llama-cpp package, which will
- * be all the binaries that need to be packaged.
- *
- * @returns {Array<string>} The optional dependencies of the node-llama-cpp package
- */
-function getNodeLlamaBinaryDependenciesToKeep(
-  arch: string = getArch(),
-): Array<string> {
-  // "@node-llama-cpp/linux-arm64"
-  // "@node-llama-cpp/linux-armv7l"
-  // "@node-llama-cpp/linux-x64"
-  // "@node-llama-cpp/linux-x64-cuda"
-  // "@node-llama-cpp/linux-x64-vulkan"
-  // "@node-llama-cpp/mac-arm64-metal"
-  // "@node-llama-cpp/mac-x64"
-  // "@node-llama-cpp/win-arm64"
-  // "@node-llama-cpp/win-x64"
-  // "@node-llama-cpp/win-x64-cuda"
-  // "@node-llama-cpp/win-x64-vulkan"
-  if (process.platform === "darwin") {
-    return arch === "arm64"
-      ? ["@node-llama-cpp/mac-arm64-metal"]
-      : ["@node-llama-cpp/mac-x64"];
-  }
-
-  if (process.platform === "win32") {
-    return arch === "arm64"
-      ? ["@node-llama-cpp/win-arm64"]
-      : [
-          "@node-llama-cpp/win-x64",
-          "@node-llama-cpp/win-x64-cuda",
-          "@node-llama-cpp/win-x64-vulkan",
-        ];
-  }
-
-  if (process.platform === "linux") {
-    return arch === "arm64"
-      ? ["@node-llama-cpp/linux-arm64"]
-      : [
-          "@node-llama-cpp/linux-x64",
-          "@node-llama-cpp/linux-x64-cuda",
-          "@node-llama-cpp/linux-x64-vulkan",
-        ];
-  }
-}
-
-/**
- * Get node-llama-cpp binaries we don't want to keep
- */
-function getNodeLlamaBinaryDependenciesToIgnore(): Array<string> {
-  const all = [
-    "@node-llama-cpp/linux-arm64",
-    "@node-llama-cpp/linux-armv7l",
-    "@node-llama-cpp/linux-x64",
-    "@node-llama-cpp/linux-x64-cuda",
-    "@node-llama-cpp/linux-x64-vulkan",
-    "@node-llama-cpp/mac-arm64-metal",
-    "@node-llama-cpp/mac-x64",
-    "@node-llama-cpp/win-arm64",
-    "@node-llama-cpp/win-x64",
-    "@node-llama-cpp/win-x64-cuda",
-    "@node-llama-cpp/win-x64-vulkan",
-  ];
-  const keep = getNodeLlamaBinaryDependenciesToKeep();
-  return all.filter((item) => !keep.includes(item));
-}
-
 function getItemsFromFolder(
   filePath: string,
   totalCollection: {
@@ -481,78 +401,4 @@ function setup() {
       ),
     );
   }
-}
-
-function getArch() {
-  // If we're running in CI, we want to use the arch passed in
-  // If someone is passing in a flag, we want to use that, too
-  if (process.env.CI || process.argv.some((s) => s.includes("arch"))) {
-    return process.argv.some((s) => s.includes("--arch=arm64"))
-      ? "arm64"
-      : "x64";
-  }
-
-  return process.arch;
-}
-
-/**
- * node-llama-cpp binaries have a cpu flag in their package.json, meaning
- * they don't install without a little force.
- *
- * @param buildPath
- */
-async function forceInstallNodeLlamaBinaries(buildPath: string, arch: string) {
-  const nodeLlamaBinaries = getNodeLlamaBinaryDependenciesToKeep(arch);
-  const nodeLlamaBinariesToInstall = nodeLlamaBinaries.filter(
-    (binary) => !fs.existsSync(path.join(buildPath, "node_modules", binary)),
-  );
-
-  console.log(`node-llama-cpp binaries required: ${nodeLlamaBinaries}`);
-  console.log(
-    `node-llama-cpp binaries to install: ${nodeLlamaBinariesToInstall}`,
-  );
-
-  if (nodeLlamaBinariesToInstall.length === 0) {
-    console.log("All node-llama-cpp binaries are already installed");
-    return;
-  }
-
-  // Make a temporary directory to install the binaries
-  const tempDir = path.join(
-    os.tmpdir(),
-    `node-llama-binaries-${crypto.randomUUID().slice(0, 8)}`,
-  );
-  const tempDirNodeLlamaBinaries = path.join(
-    tempDir,
-    "node_modules",
-    "@node-llama-cpp",
-  );
-  const buildPathNodeLlamaBinaries = path.join(
-    buildPath,
-    "node_modules",
-    "@node-llama-cpp",
-  );
-  await fs.promises.mkdir(tempDir, { recursive: true });
-
-  nodeLlamaBinariesToInstall.forEach((binary) => {
-    console.log(`Installing ${binary}...`);
-    execSync(
-      `npm install ${binary} --force --package-lock=false --save=false --ignore-scripts --omit=optional --no-engine-strict`,
-      { cwd: tempDir },
-    );
-  });
-
-  // We'd now expect tempDir/node_modules to contain the binaries
-  // Copy the binaries to the build path
-  fs.readdirSync(tempDirNodeLlamaBinaries).forEach((file) => {
-    const sourcePath = path.join(tempDirNodeLlamaBinaries, file);
-    const destPath = path.join(buildPathNodeLlamaBinaries, file);
-
-    // Copy recursively
-    if (fs.statSync(sourcePath).isDirectory()) {
-      fs.cpSync(sourcePath, destPath, { recursive: true });
-    } else {
-      fs.copyFileSync(sourcePath, destPath);
-    }
-  });
 }

@@ -36,6 +36,30 @@ export interface LlamaServerChatRequest {
   reasoningEffort?: import("../sharedState").ReasoningEffort;
 }
 
+export interface LlamaServerStartOptions {
+  /** Run on the CPU only, e.g. after a GPU crash or out-of-memory error. */
+  forceCpu?: boolean;
+}
+
+export type LlamaServerErrorKind =
+  | "out-of-memory"
+  | "unsupported-model"
+  | "gpu-crash"
+  | "missing-file"
+  | "incompatible-llama"
+  | "timeout"
+  | "unknown";
+
+/** Details of the last failed start or crash, for the error bubble. */
+export interface LlamaServerError {
+  kind: LlamaServerErrorKind;
+  title: string;
+  hint: string;
+  logTail: string[];
+  modelId?: string;
+  canRetryOnCpu: boolean;
+}
+
 export interface LlamaServerChatChunk {
   content?: string;
   reasoningContent?: string;
@@ -54,7 +78,7 @@ export type ChatRecordsState = Record<string, ChatRecord>;
 export interface Versions extends NodeJS.ProcessVersions {
   clippy: string;
   electron: string;
-  nodeLlamaCpp: string;
+  llamaCpp: string;
   chromium: string;
 }
 
@@ -66,8 +90,8 @@ export interface ClippyDebugInfo {
   platform: string;
   arch: string;
   versions: Record<string, string>;
-  llamaBinaries: Array<string>;
-  llamaBinaryFiles: NestedRecord<number>;
-  checks: Record<string, boolean | string>;
+  llamaServer: string;
+  hubCache: string;
+  lastLlamaServerError: LlamaServerError | null;
   gpu: unknown;
 }

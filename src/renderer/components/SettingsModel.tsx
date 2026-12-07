@@ -1,15 +1,325 @@
+import React, { useMemo, useState } from "react";
+
 import { Column, TableView } from "./TableView";
-import { Progress } from "./Progress";
-import React, { useState } from "react";
+import { Checkbox } from "./Checkbox";
+import { ModelDownloadStatus } from "./ModelDownloadStatus";
 import { useSharedState } from "../contexts/SharedStateContext";
-import { clippyApi } from "../clippyApi";
-import { prettyDownloadSpeed } from "../helpers/convert-download-speed";
-import { HuggingFaceModelFile, ManagedModel } from "../../models";
-import { isModelDownloading } from "../../helpers/model-helpers";
 import { useChat } from "../contexts/ChatContext";
+import { clippyApi } from "../clippyApi";
+import { MODEL_CATALOG } from "../../catalog";
+import {
+  CatalogFamily,
+  CatalogQuant,
+  catalogModelId,
+  estimateMemoryBytes,
+  formatBytes,
+  getMemoryFit,
+  HuggingFaceOption,
+  ManagedModel,
+  MEMORY_FIT_LABELS,
+  NgramTable,
+} from "../../models";
+import { isModelDownloading } from "../../helpers/model-helpers";
+
+type ListRow =
+  | { kind: "family"; key: string; family: CatalogFamily }
+  | { kind: "model"; key: string; model: ManagedModel };
 
 export const SettingsModel: React.FC = () => {
+  const { models, settings, system } = useSharedState();
+  const { isModelLoaded, loadedModelName } = useChat();
+  const [selectedKey, setSelectedKey] = useState<string>(() => {
+    const selected = settings.selectedModel
+      ? models[settings.selectedModel]
+      : undefined;
+    return selected?.familyId
+      ? `family:${selected.familyId}`
+      : selected
+        ? `model:${selected.id}`
+        : `family:${MODEL_CATALOG[0].id}`;
+  });
+  const [tableKey, setTableKey] = useState(0);
+
+  const rows: ListRow[] = useMemo(
+    () => [
+      ...MODEL_CATALOG.map((family) => ({
+        kind: "family" as const,
+        key: `family:${family.id}`,
+        family,
+      })),
+      ...Object.values(models || {})
+        .filter((model) => model.source !== "catalog")
+        .sort((left, right) => left.name.localeCompare(right.name))
+        .map((model) => ({
+          kind: "model" as const,
+          key: `model:${model.id}`,
+          model,
+        })),
+    ],
+    [models],
+  );
+
+  const familyModels = (familyId: string) =>
+    Object.values(models || {}).filter((model) => model.familyId === familyId);
+
+  const columns: Array<Column> = [
+    { key: "status", header: "Status", width: 65 },
+    { key: "name", header: "Name" },
+    { key: "company", header: "Company" },
+    { key: "downloaded", header: "Downloaded" },
+  ];
+
+  const statusFor = (ids: string[]) =>
+    isModelLoaded && loadedModelName && ids.includes(loadedModelName)
+      ? "Loaded"
+      : settings.selectedModel && ids.includes(settings.selectedModel)
+        ? "Selected"
+        : "";
+
+  const data = rows.map((row) => {
+    if (row.kind === "family") {
+      const entries = familyModels(row.family.id);
+      const downloaded = entries.filter((model) => model.downloaded);
+      return {
+        status: statusFor(entries.map((model) => model.id)),
+        name: row.family.name,
+        company: row.family.company,
+        downloaded: downloaded.length
+          ? downloaded.map((model) => model.quant).join(", ")
+          : entries.some(isModelDownloading)
+            ? "Downloading…"
+            : "No",
+      };
+    }
+    return {
+      status: statusFor([row.model.id]),
+      name: row.model.name,
+      company:
+        row.model.company || (row.model.source === "file" ? "Local file" : ""),
+      downloaded: row.model.downloaded
+        ? "Yes"
+        : isModelDownloading(row.model)
+          ? "Downloading…"
+          : "No",
+    };
+  });
+
+  const selectedIndex = Math.max(
+    0,
+    rows.findIndex((row) => row.key === selectedKey),
+  );
+  const selectedRow = rows[selectedIndex];
+
+  const selectModelRow = (id: string) => {
+    const model = models[id];
+    setSelectedKey(
+      model?.familyId ? `family:${model.familyId}` : `model:${id}`,
+    );
+    setTableKey((key) => key + 1);
+  };
+
+  return (
+    <div>
+      <p>
+        Pick a model and the size (quant) to download. Bigger quants are smarter
+        but slower and need more memory. Every model in the list uses
+        speculative decoding (MTP or DSpark) to answer faster. Models are kept
+        in the shared Hugging Face cache, so <code>llama-server -hf</code> can
+        use them too.
+      </p>
+
+      <TableView
+        key={tableKey}
+        columns={columns}
+        data={data}
+        onRowSelect={(index) => setSelectedKey(rows[index].key)}
+        initialSelectedIndex={selectedIndex}
+      />
+
+      {selectedRow?.kind === "family" && (
+        <FamilyDetails
+          key={selectedRow.family.id}
+          family={selectedRow.family}
+          totalMemory={system?.totalMemory || 0}
+        />
+      )}
+      {selectedRow?.kind === "model" && (
+        <ModelDetails
+          key={selectedRow.model.id}
+          model={models[selectedRow.model.id]}
+          totalMemory={system?.totalMemory || 0}
+        />
+      )}
+
+      <AddModel onAdded={selectModelRow} />
+    </div>
+  );
+};
+
+const FamilyDetails: React.FC<{
+  family: CatalogFamily;
+  totalMemory: number;
+}> = ({ family, totalMemory }) => {
   const { models, settings } = useSharedState();
+  const [quantId, setQuantId] = useState(() => {
+    const selected = settings.selectedModel
+      ? models[settings.selectedModel]
+      : undefined;
+    if (selected?.familyId === family.id && selected.quant) {
+      return selected.quant;
+    }
+    const downloaded = Object.values(models).find(
+      (model) => model.familyId === family.id && model.downloaded,
+    );
+    return downloaded?.quant || family.defaultQuant;
+  });
+  const quant =
+    family.quants.find((item) => item.id === quantId) || family.quants[0];
+  const [ngramTableId, setNgramTableId] = useState("");
+  const table = family.ngramTables?.find(
+    (item) => item.id === ngramTableId && !item.bundledWith.includes(quant.id),
+  );
+  const id = catalogModelId(family.id, quant.id, table?.id);
+
+  const quantFiles = (item: CatalogQuant, override?: NgramTable) =>
+    override ? item.files.slice(0, 1) : item.files;
+  const quantSize = (item: CatalogQuant, override?: NgramTable) =>
+    [...quantFiles(item, override), item.drafter, override?.file]
+      .filter(Boolean)
+      .reduce((total, file) => total + (file?.size || 0), 0);
+  const quantMemory = (item: CatalogQuant, override?: NgramTable) =>
+    estimateMemoryBytes(quantFiles(item, override), {
+      drafter: item.drafter,
+      preset: family.preset,
+      ngramTable: override?.file,
+    });
+
+  const required = quantMemory(quant, table);
+  const fit = getMemoryFit(required, totalMemory);
+  const bundledTable = family.ngramTables?.find((item) =>
+    item.bundledWith.includes(quant.id),
+  );
+
+  return (
+    <div style={{ marginTop: 15 }}>
+      <strong>{family.name}</strong>
+      <p>{family.description}</p>
+      <p>
+        <a href={family.homepage} target="_blank" rel="noopener noreferrer">
+          Visit Homepage
+        </a>
+      </p>
+
+      <div className="field-row-stacked">
+        <label htmlFor="quant">Quant (download size, memory fit)</label>
+        <select
+          id="quant"
+          value={quant.id}
+          onChange={(event) => setQuantId(event.target.value)}
+        >
+          {family.quants.map((item) => {
+            const entry = models[catalogModelId(family.id, item.id)];
+            const itemFit = getMemoryFit(quantMemory(item), totalMemory);
+            return (
+              <option key={item.id} value={item.id}>
+                {item.label || item.id} — {formatBytes(quantSize(item))} —{" "}
+                {MEMORY_FIT_LABELS[itemFit]}
+                {item.id === family.defaultQuant ? " — recommended" : ""}
+                {entry?.downloaded ? " — ✓ downloaded" : ""}
+              </option>
+            );
+          })}
+        </select>
+      </div>
+
+      {family.ngramTables && (
+        <div className="field-row-stacked" style={{ marginTop: 8 }}>
+          <label htmlFor="ngramTable">N-gram table precision</label>
+          <select
+            id="ngramTable"
+            value={table?.id || ""}
+            onChange={(event) => setNgramTableId(event.target.value)}
+          >
+            <option value="">
+              Bundled with this quant
+              {bundledTable ? ` (${bundledTable.id})` : ""}
+            </option>
+            {family.ngramTables
+              .filter((item) => !item.bundledWith.includes(quant.id))
+              .map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.id} — {formatBytes(item.file.size)} instead of the
+                  bundled table
+                </option>
+              ))}
+          </select>
+        </div>
+      )}
+
+      <p style={{ marginTop: 8 }}>
+        Needs about {formatBytes(required)} of{" "}
+        {formatBytes(totalMemory) || "your"} memory: {MEMORY_FIT_LABELS[fit]}.
+        {fit === "tight" &&
+          " Close other large apps before loading, or pick a smaller quant."}
+        {fit === "too-big" &&
+          " Loading will probably fail or swap heavily. Pick a smaller quant."}
+        {quant.note ? ` ${quant.note}` : ""}
+      </p>
+
+      <ModelActions
+        id={id}
+        model={models[id]}
+        speculative={family.speculative}
+        onEnsure={() =>
+          clippyApi.ensureCatalogModel(family.id, quant.id, table?.id)
+        }
+      />
+    </div>
+  );
+};
+
+const ModelDetails: React.FC<{
+  model?: ManagedModel;
+  totalMemory: number;
+}> = ({ model, totalMemory }) => {
+  if (!model) return null;
+  const fit = getMemoryFit(model.size + 1.5e9, totalMemory);
+
+  return (
+    <div style={{ marginTop: 15 }}>
+      <strong>{model.name}</strong>
+      {model.description && <p>{model.description}</p>}
+      <p>
+        {formatBytes(model.size)} — {MEMORY_FIT_LABELS[fit]}
+        {model.architecture ? ` — architecture ${model.architecture}` : ""}
+        {model.speculative
+          ? ` — ${model.speculative === "dspark" ? "DSpark" : "MTP"} available`
+          : " — no MTP head found"}
+      </p>
+      {model.homepage && (
+        <p>
+          <a href={model.homepage} target="_blank" rel="noopener noreferrer">
+            Visit Homepage
+          </a>
+        </p>
+      )}
+      <ModelActions
+        id={model.id}
+        model={model}
+        speculative={model.speculative}
+        onEnsure={async () => model.id}
+      />
+    </div>
+  );
+};
+
+const ModelActions: React.FC<{
+  id: string;
+  model?: ManagedModel;
+  speculative?: "mtp" | "dspark";
+  onEnsure: () => Promise<string>;
+}> = ({ id, model, speculative, onEnsure }) => {
+  const { settings, models } = useSharedState();
   const {
     isModelLoaded,
     isModelLoading,
@@ -17,318 +327,258 @@ export const SettingsModel: React.FC = () => {
     loadModel,
     unloadModel,
   } = useChat();
-  const [selectedIndex, setSelectedIndex] = useState<number>(0);
-  const [huggingFaceSource, setHuggingFaceSource] = useState("");
-  const [huggingFaceFiles, setHuggingFaceFiles] = useState<
-    HuggingFaceModelFile[]
-  >([]);
-  const [selectedHuggingFaceFile, setSelectedHuggingFaceFile] = useState(0);
-  const [isResolvingHuggingFace, setIsResolvingHuggingFace] = useState(false);
-  const [huggingFaceError, setHuggingFaceError] = useState<string>();
+  const [error, setError] = useState<string>();
 
-  const columns: Array<Column> = [
-    { key: "status", header: "Status", width: 65 },
-    { key: "name", header: "Name" },
-    {
-      key: "size",
-      header: "Size",
-      render: (row) => `${row.size.toLocaleString()} MB`,
-    },
-    { key: "company", header: "Company" },
-    { key: "downloaded", header: "Downloaded" },
-  ];
+  const isDownloading = isModelDownloading(model);
+  const isDefaultModel = settings.selectedModel === id;
+  const isLoadedModel = isModelLoaded && loadedModelName === id;
 
-  const modelKeys = Object.keys(models || {});
-  const data = modelKeys.map((modelKey) => {
-    const model = models?.[modelKey as keyof typeof models];
+  const run = async (action: () => Promise<unknown>) => {
+    setError(undefined);
+    try {
+      await action();
+    } catch (actionError) {
+      setError(getErrorMessage(actionError));
+    }
+  };
 
-    return {
-      status:
-        model?.name === loadedModelName && isModelLoaded
-          ? "Loaded"
-          : model?.name === settings.selectedModel
-            ? "Selected"
-            : "",
-      name: model?.name,
-      company: model?.company,
-      size: model?.size,
-      downloaded: model.downloaded ? "Yes" : "No",
-    };
-  });
+  const handleDownload = () =>
+    run(async () => clippyApi.downloadModel(await onEnsure()));
 
-  // Variables
-  const selectedModel =
-    models?.[modelKeys[selectedIndex] as keyof typeof models] || null;
-  const isDownloading = isModelDownloading(selectedModel);
-  const isDefaultModel = selectedModel?.name === settings.selectedModel;
-  const isLoadedModel =
-    isModelLoaded && selectedModel?.name === loadedModelName;
+  const handleMakeDefault = () =>
+    run(async () => {
+      if (loadedModelName && loadedModelName !== id) await unloadModel();
+      await clippyApi.setState("settings.selectedModel", id);
+    });
 
-  // Handlers
-  // ---------------------------------------------------------------------------
-  const handleRowSelect = (index: number) => {
-    setSelectedIndex(index);
+  const handleDelete = () =>
+    run(async () => {
+      const usesFiles =
+        loadedModelName &&
+        (loadedModelName === id ||
+          (model?.files || []).some((file) =>
+            models[loadedModelName]?.files.some(
+              (other) => other.sha256 === file.sha256,
+            ),
+          ));
+      if (usesFiles) await unloadModel();
+      if (model?.source === "file") {
+        await clippyApi.removeModel(id);
+      } else {
+        await clippyApi.deleteModel(id);
+      }
+    });
+
+  const handleSpeculative = (enabled: boolean) =>
+    run(async () => clippyApi.setModelSpeculative(await onEnsure(), enabled));
+
+  const partial = model?.partialBytes || 0;
+  const downloadLabel =
+    partial > 0
+      ? `Resume download (${formatBytes(partial)} of ${formatBytes(model?.size || 0)})`
+      : "Download";
+
+  return (
+    <div>
+      {speculative && (
+        <Checkbox
+          id={`speculative-${id}`}
+          label={`Speculative decoding (${speculative === "dspark" ? "DSpark drafter" : "MTP"}) for faster answers`}
+          checked={model ? model.speculativeEnabled : settings.useMtp !== false}
+          onChange={(checked) => void handleSpeculative(checked)}
+        />
+      )}
+      {isLoadedModel && (
+        <p style={{ fontSize: "0.9em" }}>
+          Changes to speculative decoding apply the next time the model loads.
+        </p>
+      )}
+
+      <div
+        style={{ marginTop: 10, display: "flex", gap: 10, flexWrap: "wrap" }}
+      >
+        {!model?.downloaded ? (
+          isDownloading ? (
+            <button onClick={() => void clippyApi.cancelModelDownload(id)}>
+              Pause download
+            </button>
+          ) : (
+            <button onClick={() => void handleDownload()}>
+              {downloadLabel}
+            </button>
+          )
+        ) : (
+          <>
+            <button
+              disabled={isDefaultModel}
+              onClick={() => void handleMakeDefault()}
+            >
+              {isDefaultModel
+                ? "Clippy uses this model"
+                : "Make Clippy use this model"}
+            </button>
+            {(isDefaultModel || isLoadedModel) && (
+              <button
+                disabled={isModelLoading}
+                onClick={() =>
+                  void run(() => (isLoadedModel ? unloadModel() : loadModel()))
+                }
+              >
+                {isModelLoading
+                  ? "Loading..."
+                  : isLoadedModel
+                    ? "Unload Model"
+                    : "Load Model"}
+              </button>
+            )}
+          </>
+        )}
+        {(model?.downloaded || partial > 0 || model?.source === "file") && (
+          <button disabled={isDownloading} onClick={() => void handleDelete()}>
+            {model?.source === "file"
+              ? "Remove from list"
+              : model?.downloaded
+                ? "Delete Model"
+                : "Delete partial download"}
+          </button>
+        )}
+      </div>
+      {error && <p style={{ color: "#a00000" }}>{error}</p>}
+      <div style={{ marginTop: 10 }}>
+        <ModelDownloadStatus model={model} />
+      </div>
+    </div>
+  );
+};
+
+const AddModel: React.FC<{ onAdded: (id: string) => void }> = ({ onAdded }) => {
+  const { system } = useSharedState();
+  const [source, setSource] = useState("");
+  const [options, setOptions] = useState<HuggingFaceOption[]>([]);
+  const [selectedOption, setSelectedOption] = useState(0);
+  const [isResolving, setIsResolving] = useState(false);
+  const [error, setError] = useState<string>();
+
+  const handleResolve = async () => {
+    setIsResolving(true);
+    setError(undefined);
+    setOptions([]);
+    try {
+      const resolved = await clippyApi.resolveHuggingFaceSource(source);
+      setOptions(resolved);
+      setSelectedOption(0);
+    } catch (resolveError) {
+      setError(getErrorMessage(resolveError));
+    } finally {
+      setIsResolving(false);
+    }
   };
 
   const handleDownload = async () => {
-    if (selectedModel) {
-      await clippyApi.downloadModelByName(data[selectedIndex].name);
-    }
-  };
-
-  const handleDeleteOrRemove = async () => {
-    const loadedModel = loadedModelName && models[loadedModelName];
-    const deletesLoadedBase =
-      selectedModel &&
-      !selectedModel.imported &&
-      !selectedModel.draftType &&
-      loadedModel &&
-      loadedModel.path === selectedModel.path;
-    if (isLoadedModel || deletesLoadedBase) {
-      await unloadModel();
-    }
-
-    if (selectedModel?.imported) {
-      await clippyApi.removeModelByName(selectedModel.name);
-    } else if (selectedModel) {
-      await clippyApi.deleteModelByName(selectedModel.name);
-    }
-  };
-
-  const handleMakeDefault = async () => {
-    if (selectedModel) {
-      if (loadedModelName && loadedModelName !== selectedModel.name) {
-        await unloadModel();
-      }
-
-      await clippyApi.setState("settings.selectedModel", selectedModel.name);
-    }
-  };
-
-  const handleResolveHuggingFace = async () => {
-    setIsResolvingHuggingFace(true);
-    setHuggingFaceError(undefined);
-    setHuggingFaceFiles([]);
-
+    const option = options[selectedOption];
+    if (!option) return;
+    setError(undefined);
     try {
-      const files = await clippyApi.resolveHuggingFaceSource(huggingFaceSource);
-      setHuggingFaceFiles(files);
-      setSelectedHuggingFaceFile(0);
-    } catch (error) {
-      setHuggingFaceError(getErrorMessage(error));
-    } finally {
-      setIsResolvingHuggingFace(false);
-    }
-  };
-
-  const handleAddHuggingFace = async () => {
-    const file = huggingFaceFiles[selectedHuggingFaceFile];
-    if (!file) return;
-
-    setHuggingFaceError(undefined);
-    try {
-      const name = await clippyApi.addModelFromHuggingFace(file);
-      const existingIndex = modelKeys.indexOf(name);
-      setSelectedIndex(existingIndex >= 0 ? existingIndex : modelKeys.length);
-      setHuggingFaceFiles([]);
-      setHuggingFaceSource("");
-    } catch (error) {
-      setHuggingFaceError(getErrorMessage(error));
+      const id = await clippyApi.addModelFromHuggingFace(option);
+      setOptions([]);
+      setSource("");
+      onAdded(id);
+    } catch (addError) {
+      setError(getErrorMessage(addError));
     }
   };
 
   const handleAddLocalFile = async () => {
-    const name = await clippyApi.addModelFromFile();
-    if (!name) return;
-
-    const existingIndex = modelKeys.indexOf(name);
-    setSelectedIndex(existingIndex >= 0 ? existingIndex : modelKeys.length);
+    setError(undefined);
+    try {
+      const id = await clippyApi.addModelFromFile();
+      if (id) onAdded(id);
+    } catch (addError) {
+      setError(getErrorMessage(addError));
+    }
   };
 
   return (
-    <div>
-      <p>
-        Select the model you want to use for your chat. The larger the model,
-        the more powerful the chat, but the slower it will be - and the more
-        memory it will use. Clippy uses models in the GGUF format.{" "}
-        <a
-          href="https://github.com/felixrieseberg/clippy?tab=readme-ov-file#downloading-more-models"
-          target="_blank"
-        >
-          More information.
-        </a>
-      </p>
-
-      <fieldset style={{ marginBottom: 10 }}>
-        <legend>Add a Hugging Face model</legend>
-        <div className="field-row-stacked">
-          <label htmlFor="huggingFaceSource">
-            Repository name, link, or direct GGUF link
-          </label>
-          <input
-            id="huggingFaceSource"
-            placeholder="unsloth/Qwen3.8-27B-GGUF"
-            value={huggingFaceSource}
-            onChange={(event) => setHuggingFaceSource(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") void handleResolveHuggingFace();
-            }}
-          />
-        </div>
-        <button
-          disabled={isResolvingHuggingFace || !huggingFaceSource.trim()}
-          onClick={() => void handleResolveHuggingFace()}
-          style={{ marginTop: 8 }}
-        >
-          {isResolvingHuggingFace ? "Looking up files..." : "Choose model size"}
-        </button>
-
-        {huggingFaceFiles.length > 0 && (
-          <div className="field-row-stacked" style={{ marginTop: 8 }}>
-            <label htmlFor="huggingFaceFile">
-              GGUF quant and download size
-            </label>
-            <select
-              id="huggingFaceFile"
-              value={selectedHuggingFaceFile}
-              onChange={(event) =>
-                setSelectedHuggingFaceFile(Number(event.target.value))
-              }
-            >
-              {huggingFaceFiles.map((file, index) => (
-                <option key={file.url} value={index}>
-                  {file.filename} — {formatModelSize(file.size)}
-                </option>
-              ))}
-            </select>
-            <button
-              onClick={() => void handleAddHuggingFace()}
-              style={{ marginTop: 8, alignSelf: "flex-start" }}
-            >
-              Add and download
-            </button>
-          </div>
-        )}
-
-        {huggingFaceError && (
-          <p style={{ color: "#800000" }}>{huggingFaceError}</p>
-        )}
-      </fieldset>
-
+    <fieldset style={{ marginTop: 15 }}>
+      <legend>Add another model</legend>
+      <div className="field-row-stacked">
+        <label htmlFor="huggingFaceSource">
+          Paste a Hugging Face link, a repository (owner/name), or
+          owner/name:quant
+        </label>
+        <input
+          id="huggingFaceSource"
+          placeholder="https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF"
+          value={source}
+          onChange={(event) => setSource(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && source.trim()) void handleResolve();
+          }}
+        />
+      </div>
       <button
-        style={{ marginBottom: 10 }}
-        onClick={() => void handleAddLocalFile()}
+        disabled={isResolving || !source.trim()}
+        onClick={() => void handleResolve()}
+        style={{ marginTop: 8 }}
       >
-        Use a local GGUF file
+        {isResolving ? "Looking up files..." : "Find quants"}
       </button>
-      <TableView
-        columns={columns}
-        data={data}
-        onRowSelect={handleRowSelect}
-        initialSelectedIndex={selectedIndex}
-      />
 
-      {selectedModel && (
-        <div
-          className="model-details sunken-panel"
-          style={{ marginTop: "20px", padding: "15px" }}
-        >
-          <strong>{selectedModel.name}</strong>
-
-          {selectedModel.description && <p>{selectedModel.description}</p>}
-
-          {selectedModel.homepage && (
+      {options.length > 0 && (
+        <div className="field-row-stacked" style={{ marginTop: 8 }}>
+          <label htmlFor="huggingFaceFile">Quant (download size, fit)</label>
+          <select
+            id="huggingFaceFile"
+            value={selectedOption}
+            onChange={(event) => setSelectedOption(Number(event.target.value))}
+          >
+            {options.map((option, index) => (
+              <option key={option.key} value={index}>
+                {option.label} — {formatBytes(option.size)} —{" "}
+                {
+                  MEMORY_FIT_LABELS[
+                    getMemoryFit(
+                      estimateMemoryBytes(option.files, {
+                        drafter: option.drafter,
+                      }),
+                      system?.totalMemory || 0,
+                    )
+                  ]
+                }
+              </option>
+            ))}
+          </select>
+          {options[selectedOption]?.drafter && (
             <p>
-              <a
-                href={selectedModel.homepage}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Visit Homepage
-              </a>
+              Also downloads the drafter{" "}
+              <code>{options[selectedOption].drafter?.path}</code> for MTP.
             </p>
           )}
-
-          <div style={{ marginTop: "15px", display: "flex", gap: "10px" }}>
-            {!selectedModel.downloaded ? (
-              <button disabled={isDownloading} onClick={handleDownload}>
-                Download Model
-              </button>
-            ) : (
-              <>
-                <button
-                  disabled={isDownloading || isDefaultModel}
-                  onClick={handleMakeDefault}
-                >
-                  {isDefaultModel
-                    ? "Clippy uses this model"
-                    : "Make Clippy use this model"}
-                </button>
-                {(isDefaultModel || isLoadedModel) && (
-                  <button
-                    disabled={isModelLoading}
-                    onClick={() =>
-                      void (isLoadedModel ? unloadModel() : loadModel())
-                    }
-                  >
-                    {isModelLoading
-                      ? "Loading..."
-                      : isLoadedModel
-                        ? "Unload Model"
-                        : "Load Model"}
-                  </button>
-                )}
-                <button onClick={handleDeleteOrRemove}>
-                  {selectedModel.imported
-                    ? "Remove Model"
-                    : selectedModel.draftType === "dspark"
-                      ? "Delete Drafter"
-                      : "Delete Model"}
-                </button>
-              </>
-            )}
-          </div>
-          <SettingsModelDownload model={selectedModel} />
+          <button
+            onClick={() => void handleDownload()}
+            style={{ marginTop: 8 }}
+          >
+            Download
+          </button>
         </div>
       )}
-    </div>
+
+      <p style={{ marginTop: 12 }}>
+        Or use a GGUF that is already on your disk. Split models (…-00001-of-…)
+        and drafters in the same folder are picked up automatically.
+      </p>
+      <button onClick={() => void handleAddLocalFile()}>
+        Load GGUF from file…
+      </button>
+      {error && <p style={{ color: "#a00000" }}>{error}</p>}
+    </fieldset>
   );
 };
-
-function formatModelSize(sizeInMegabytes: number): string {
-  if (!sizeInMegabytes) return "size unknown";
-  if (sizeInMegabytes < 1024) return `${sizeInMegabytes.toLocaleString()} MB`;
-  return `${(sizeInMegabytes / 1000).toFixed(1)} GB`;
-}
 
 function getErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return String(error);
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(
+    /^Error invoking remote method '[^']+': (Error: )?/,
+    "",
+  );
 }
-
-const SettingsModelDownload: React.FC<{
-  model?: ManagedModel;
-}> = ({ model }) => {
-  if (
-    model?.downloadState?.state === "interrupted" ||
-    model?.downloadState?.state === "cancelled"
-  ) {
-    return <p>Download stopped. Select Download Model to try again.</p>;
-  }
-  if (!model || !isModelDownloading(model)) {
-    return null;
-  }
-
-  const downloadSpeed = prettyDownloadSpeed(
-    model?.downloadState?.currentBytesPerSecond || 0,
-  );
-
-  return (
-    <div style={{ marginTop: "15px" }}>
-      <p>
-        Downloading {model.name}... ({downloadSpeed}/s)
-      </p>
-      <Progress progress={model.downloadState?.percentComplete || 0} />
-    </div>
-  );
-};
