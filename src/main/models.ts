@@ -34,7 +34,8 @@ const PROGRESS_INTERVAL_MS = 500;
 const SPLIT_PATTERN = /-(\d{5})-of-(\d{5})\.gguf$/i;
 
 const DEFAULT_DRAFT_TOKENS: Record<RuntimePreset, number> = {
-  qwen4: 3,
+  // Unsloth measured draft depth 2 fastest for Qwen4; 3 and 4 were slower.
+  qwen4: 2,
   "qwen3.8": 2,
   "qwen3.6": 2,
   gemma4: 4,

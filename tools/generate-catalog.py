@@ -80,7 +80,7 @@ family('''    id: "qwen4-35b-a3b",
       "Qwen4's 35B mixture-of-experts model with 3B active parameters, a 20B n-gram table and a built-in multi-token prediction head. The n-gram table stays memory-mapped on the CPU, so a quant needs much less RAM than its download size.",
     preset: "qwen4",
     speculative: "mtp",
-    draftTokens: 3,
+    draftTokens: 2,
     defaultQuant: "UD-Q3_K_XL",
 ''', qwen4, "    ngramTables: [\n" + "\n".join(tables) + "\n    ],\n")
 

@@ -521,8 +521,9 @@ function buildArgs(
 function getDeviceArgs(model: ManagedModel): string[] {
   switch (model.preset) {
     case "qwen4":
-      // Keep the 11-22 GB n-gram table memory-mapped on the CPU; only the
-      // rows a prompt touches are paged in from disk.
+      // Unsloth's recommended Qwen4 setup: keep the 11-22 GB n-gram table on
+      // the CPU and read its rows from disk on demand (--lazy-mode on)
+      // instead of holding it in RAM.
       return [
         "--fit",
         "on",
@@ -530,6 +531,8 @@ function getDeviceArgs(model: ManagedModel): string[] {
         process.env.CLIPPY_FIT_TARGET || "4096",
         "--load-mode",
         "mmap",
+        "--lazy-mode",
+        "on",
         "--override-tensor",
         "per_layer_token_embd=CPU",
       ];
