@@ -46,8 +46,8 @@ export const WelcomeMessageContent: React.FC = () => {
       {!downloadingModel && readyModel && (
         <div style={{ marginTop: "15px", marginBottom: "15px" }}>
           <p style={{ color: "green", fontWeight: "bold" }}>
-            ✓ {readyModel.name} is ready! You can now start chatting with
-            Clippy.
+            ✓ {readyModel.name} is downloaded! Select Load Model next to the
+            chat input to start chatting with Clippy.
           </p>
         </div>
       )}

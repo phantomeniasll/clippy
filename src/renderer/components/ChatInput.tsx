@@ -1,5 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useChat } from "../contexts/ChatContext";
+import { useSharedState } from "../contexts/SharedStateContext";
+import { isModelDownloading } from "../../helpers/model-helpers";
+
 export type ChatInputProps = {
   onSend: (message: string) => void;
   onAbort: () => void;
@@ -8,7 +11,14 @@ export type ChatInputProps = {
 export function ChatInput({ onSend, onAbort }: ChatInputProps) {
   const { status } = useChat();
   const [message, setMessage] = useState("");
-  const { isModelLoaded } = useChat();
+  const { isModelLoaded, isModelLoading, loadModel } = useChat();
+  const { settings, models } = useSharedState();
+  const selectedModel = settings.selectedModel
+    ? models[settings.selectedModel]
+    : undefined;
+  // Models are never loaded automatically, so offer loading right here.
+  const canLoad =
+    !isModelLoaded && !isModelLoading && Boolean(selectedModel?.downloaded);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const handleSend = useCallback(() => {
@@ -60,7 +70,14 @@ export function ChatInput({ onSend, onAbort }: ChatInputProps) {
 
   const placeholder = isModelLoaded
     ? "Type a message, press Enter to send..."
-    : "This is your chat input, we're just waiting for a model to load...";
+    : isModelLoading
+      ? `Loading ${selectedModel?.name || "the model"}...`
+      : selectedModel?.downloaded
+        ? `Select Load Model to start chatting with ${selectedModel.name}.`
+        : isModelDownloading(selectedModel) ||
+            Object.values(models).some(isModelDownloading)
+          ? "Downloading a model... Load it once the download finishes."
+          : "No model yet. Download one in Settings → Model.";
 
   return (
     <div style={{ display: "flex", alignItems: "flex-end" }}>
@@ -80,13 +97,19 @@ export function ChatInput({ onSend, onAbort }: ChatInputProps) {
           width: 80,
         }}
       />
-      <button
-        disabled={!isModelLoaded}
-        style={buttonStyle}
-        onClick={handleSendOrAbort}
-      >
-        {status === "responding" ? "Abort" : "Send"}
-      </button>
+      {canLoad ? (
+        <button style={buttonStyle} onClick={() => void loadModel()}>
+          Load Model
+        </button>
+      ) : (
+        <button
+          disabled={!isModelLoaded}
+          style={buttonStyle}
+          onClick={handleSendOrAbort}
+        >
+          {status === "responding" ? "Abort" : "Send"}
+        </button>
+      )}
     </div>
   );
 }
