@@ -1,9 +1,7 @@
 import { ManagedModel, ModelState } from "../models";
 
 export function isModelDownloading(model?: ManagedModel) {
-  return (
-    model && !!model.downloadState && model.downloadState.state !== "completed"
-  );
+  return model?.downloadState?.state === "progressing";
 }
 
 export function isModelReady(model?: ManagedModel) {

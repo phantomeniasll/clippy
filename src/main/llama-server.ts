@@ -3,6 +3,7 @@ import { createServer } from "net";
 import fs from "fs";
 import { getLogger } from "./logger";
 import { getModelManager } from "./models";
+import { usesLlamaServer } from "../models";
 import {
   LlamaServerChatChunk,
   LlamaServerChatRequest,
@@ -37,7 +38,8 @@ class LlamaServerManager {
     const forceQwen38Mtp =
       requestedModel?.runtimePreset === "qwen3.8" &&
       requestedModel.mtpMode === "embedded";
-    const effectiveEnableMtp = enableMtp || forceQwen38Mtp;
+    const effectiveEnableMtp =
+      Boolean(requestedModel?.mtpMode) && (enableMtp || forceQwen38Mtp);
 
     if (!enableMtp && forceQwen38Mtp) {
       // llama.cpp b10450 incorrectly skips the complete hybrid final block
@@ -91,11 +93,15 @@ class LlamaServerManager {
     }
 
     const model = getModelManager().getModelByName(modelName);
-    if (!model?.downloaded || !model.path || !model.mtpMode) {
+    if (!model?.downloaded || !model.path || !usesLlamaServer(model)) {
       throw new Error(`llama-server model is not ready: ${modelName}`);
     }
-    if (enableMtp && model.mtpMode === "draft" && !model.draftPath) {
-      throw new Error(`MTP drafter is missing for ${modelName}`);
+    const enableDSpark = model.draftType === "dspark";
+    if (
+      (enableDSpark || (enableMtp && model.mtpMode === "draft")) &&
+      !model.draftPath
+    ) {
+      throw new Error(`Drafter is missing for ${modelName}`);
     }
 
     const port = await getAvailablePort();
@@ -172,11 +178,35 @@ class LlamaServerManager {
         "--reasoning-format",
         "deepseek",
       );
+    } else if (model.runtimePreset === "inkling2") {
+      // The OmniBook's GPU shares system RAM. Keep the largest tensors
+      // file-backed on the CPU instead of pinning the whole GGUF in GTT.
+      args.push(
+        "--fit",
+        "off",
+        "--load-mode",
+        "mmap",
+        "--cpu-moe",
+        "--gpu-layers",
+        "all",
+        "--no-warmup",
+      );
     } else {
       args.push("--fit", "on", "--fit-target", "2048");
     }
 
-    if (enableMtp) {
+    if (enableDSpark && model.draftPath) {
+      args.push(
+        "--spec-type",
+        "draft-dspark",
+        "--spec-draft-model",
+        model.draftPath,
+        "--spec-draft-n-max",
+        "5",
+        "--spec-draft-ngl",
+        "all",
+      );
+    } else if (enableMtp) {
       args.push(
         "--spec-type",
         "draft-mtp",
@@ -255,14 +285,16 @@ class LlamaServerManager {
     const child = this.child;
     this.child = null;
     this.port = null;
-    if (!child || child.exitCode !== null) return;
+    if (!child || child.exitCode !== null || child.signalCode) return;
 
     child.kill("SIGTERM");
     await Promise.race([
       new Promise<void>((resolve) => child.once("exit", () => resolve())),
       new Promise<void>((resolve) =>
         setTimeout(() => {
-          if (child.exitCode === null) child.kill("SIGKILL");
+          if (child.exitCode === null && !child.signalCode) {
+            child.kill("SIGKILL");
+          }
           resolve();
         }, 5000),
       ),
@@ -293,6 +325,7 @@ class LlamaServerManager {
     try {
       const model = getModelManager().getModelByName(this.activeModel);
       const qwen38Preset = model?.runtimePreset === "qwen3.8";
+      const inkling2Preset = model?.runtimePreset === "inkling2";
       const enableThinking = request.reasoningEffort !== "off";
       const response = await fetch(
         `http://${SERVER_HOST}:${this.port}/v1/chat/completions`,
@@ -305,14 +338,10 @@ class LlamaServerManager {
               { role: "system", content: request.systemPrompt },
               ...request.messages,
             ],
-            temperature: qwen38Preset
-              ? enableThinking
-                ? 1.0
-                : 0.7
-              : request.temperature,
-            top_k: qwen38Preset ? 20 : request.topK,
             ...(qwen38Preset
               ? {
+                  temperature: enableThinking ? 1.0 : 0.7,
+                  top_k: 20,
                   top_p: enableThinking ? 0.95 : 0.8,
                   min_p: 0.0,
                   presence_penalty: enableThinking ? 0.0 : 1.5,
@@ -328,7 +357,9 @@ class LlamaServerManager {
                       : {}),
                   },
                 }
-              : {}),
+              : inkling2Preset
+                ? { temperature: 1.0, top_k: 0, top_p: 1.0, min_p: 0.0 }
+                : { temperature: request.temperature, top_k: request.topK }),
             stream: true,
             stream_options: { include_usage: true },
           }),
@@ -509,14 +540,16 @@ async function waitUntilHealthy(
 ): Promise<void> {
   const deadline = Date.now() + START_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
+    if (child.exitCode !== null || child.signalCode) {
       throw new Error(
-        `llama-server exited while loading (code ${child.exitCode})`,
+        `llama-server exited while loading (${child.signalCode || `code ${child.exitCode}`})`,
       );
     }
 
     try {
-      const response = await fetch(`http://${SERVER_HOST}:${port}/health`);
+      const response = await fetch(`http://${SERVER_HOST}:${port}/health`, {
+        signal: AbortSignal.timeout(2000),
+      });
       if (response.ok) return;
     } catch {
       // The socket is not ready yet.

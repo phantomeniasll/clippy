@@ -8,9 +8,10 @@ export interface Model {
   description?: string;
   homepage?: string;
   draftUrl?: string;
+  draftType?: "dspark";
   mtpMode?: "embedded" | "draft";
   mtpDraftTokens?: number;
-  runtimePreset?: "qwen3.8";
+  runtimePreset?: "qwen3.8" | "inkling2";
   custom?: boolean;
   sourceRepo?: string;
   storageFileName?: string;
@@ -26,6 +27,10 @@ export interface ManagedModel extends Model {
 
 export type ModelState = Record<string, ManagedModel>;
 
+export function usesLlamaServer(model?: Model): boolean {
+  return Boolean(model?.mtpMode || model?.runtimePreset);
+}
+
 export interface HuggingFaceModelFile {
   repoId: string;
   filename: string;
@@ -33,16 +38,29 @@ export interface HuggingFaceModelFile {
   url: string;
 }
 
+const inkling2: Model = {
+  name: "Inkling 2 Mini (26B, Q4)",
+  company: "Thinking Machines Lab",
+  size: 16600,
+  url: "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/Mainline_Support/Inkling-2-Mini-UD-Q4_K_M.gguf_file",
+  storageFileName: "Inkling-2-Mini-UD-Q4_K_M.gguf",
+  runtimePreset: "inkling2",
+  description:
+    "Unsloth's 16.6 GB Q4_K_M quant. Loading this model requires mainline llama.cpp b12611 or newer.",
+  homepage: "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF",
+};
+
 export const BUILT_IN_MODELS: Model[] = [
+  inkling2,
   {
-    name: "Inkling 2 Mini (26B, Q4)",
-    company: "Thinking Machines Lab",
-    size: 16600,
-    url: "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/Mainline_Support/Inkling-2-Mini-UD-Q4_K_M.gguf_file",
-    storageFileName: "Inkling-2-Mini-UD-Q4_K_M.gguf",
+    ...inkling2,
+    name: "Inkling 2 Mini (26B, Q4 + DSpark)",
+    size: inkling2.size + 504,
+    draftUrl:
+      "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/7005eb3bf10e03aca23449baac79fdd0d105dd31/Mainline_Support/dspark-Inkling-2-Mini-Q8_0.gguf_file",
+    draftType: "dspark",
     description:
-      "Unsloth's 16.6 GB Q4_K_M quant. Loading this model requires mainline llama.cpp b12611 or newer.",
-    homepage: "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF",
+      "Shares the Q4_K_M model with the basic entry. Downloads an additional 504 MB Q8_0 drafter and enables DSpark when loaded.",
   },
   {
     name: "Gemma 4 (26B A4B, Q4)",

@@ -98,6 +98,7 @@ export class StateManager {
         models[model.name].size = model.size;
         models[model.name].url = model.url;
         models[model.name].draftUrl = model.draftUrl;
+        models[model.name].draftType = model.draftType;
         models[model.name].draftPath = model.draftUrl
           ? getModelManager().getManagedModelFromModel(model).draftPath
           : undefined;

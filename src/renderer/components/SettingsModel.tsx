@@ -77,7 +77,14 @@ export const SettingsModel: React.FC = () => {
   };
 
   const handleDeleteOrRemove = async () => {
-    if (isLoadedModel) {
+    const loadedModel = loadedModelName && models[loadedModelName];
+    const deletesLoadedBase =
+      selectedModel &&
+      !selectedModel.imported &&
+      !selectedModel.draftType &&
+      loadedModel &&
+      loadedModel.path === selectedModel.path;
+    if (isLoadedModel || deletesLoadedBase) {
       await unloadModel();
     }
 
@@ -272,7 +279,11 @@ export const SettingsModel: React.FC = () => {
                   </button>
                 )}
                 <button onClick={handleDeleteOrRemove}>
-                  {selectedModel?.imported ? "Remove" : "Delete"} Model
+                  {selectedModel.imported
+                    ? "Remove Model"
+                    : selectedModel.draftType === "dspark"
+                      ? "Delete Drafter"
+                      : "Delete Model"}
                 </button>
               </>
             )}
@@ -298,6 +309,12 @@ function getErrorMessage(error: unknown): string {
 const SettingsModelDownload: React.FC<{
   model?: ManagedModel;
 }> = ({ model }) => {
+  if (
+    model?.downloadState?.state === "interrupted" ||
+    model?.downloadState?.state === "cancelled"
+  ) {
+    return <p>Download stopped. Select Download Model to try again.</p>;
+  }
   if (!model || !isModelDownloading(model)) {
     return null;
   }

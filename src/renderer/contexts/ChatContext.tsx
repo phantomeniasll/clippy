@@ -16,6 +16,7 @@ import { ChatRecord, MessageRecord } from "../../types/interfaces";
 import { useDebugState } from "./DebugContext";
 import { ANIMATION_KEYS_BRACKETS } from "../clippy-animation-helpers";
 import { ErrorLoadModelMessageContent } from "../components/ErrorLoadModelMessageContent";
+import { usesLlamaServer } from "../../models";
 
 import type {
   LanguageModelPrompt,
@@ -163,7 +164,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         setIsModelLoading(false);
         throw new Error("Select a downloaded model before loading it");
       }
-      const useLlamaServerBackend = Boolean(selectedModel?.mtpMode);
+      const useLlamaServerBackend = usesLlamaServer(selectedModel);
 
       const options: LanguageModelCreateOptions = {
         modelAlias: settings.selectedModel,

@@ -22,6 +22,8 @@ import {
 
 class ModelManager {
   private downloadItems: Record<string, DownloadItem | MockDownloadItem> = {};
+  private requestedDownloads = new Map<string, string>();
+  private queuedDrafters = new Map<string, { basePath: string; url: string }>();
 
   constructor() {
     session.defaultSession.on("will-download", (event, downloadItem) =>
@@ -69,21 +71,22 @@ class ModelManager {
       throw new Error(`Model does not have a download URL: ${name}`);
     }
 
-    // Cancel existing download if any
-    this.cancelDownload(model);
-
-    // Set model state
-    model.downloaded = false;
-    model.path = getModelPath(model);
-    model.draftPath = model.draftUrl ? getModelDraftPath(model) : undefined;
-
     if (getDebugManager().store.get("simulateDownload")) {
+      this.cancelDownload(name);
       this.downloadItems[name] = new MockDownloadItem(model, () => {
-        model.downloaded = true;
         this.pollRendererModelState();
       });
     } else {
-      session.defaultSession.downloadURL(model.url);
+      const basePath = getModelPath(model);
+      if (model.draftUrl) {
+        const draftPath = getModelDraftPath(model);
+        if (this.isFileReady(basePath)) {
+          this.requestDownload(draftPath, model.draftUrl);
+        } else if (!this.isFileReady(draftPath)) {
+          this.queuedDrafters.set(draftPath, { basePath, url: model.draftUrl });
+        }
+      }
+      this.requestDownload(basePath, model.url);
     }
 
     setTimeout(() => {
@@ -103,7 +106,7 @@ class ModelManager {
     const models = { ...this.models };
 
     if (models[name]) {
-      this.cancelDownload(this.models[name]);
+      this.cancelDownload(name);
 
       delete models[name];
       this.models = models;
@@ -137,29 +140,26 @@ class ModelManager {
       throw new Error(`Refusing to delete imported model: ${name}`);
     }
 
-    this.cancelDownload(model);
+    const draftPath = model.draftUrl ? getModelDraftPath(model) : undefined;
+    // A preset with a drafter owns its drafter. The plain entry owns the base.
+    const filePaths =
+      model.draftType === "dspark" ? [draftPath] : [model.path, draftPath];
+    this.cancelDownload(name);
 
-    if (fs.existsSync(model.path)) {
+    for (const filePath of filePaths) {
+      if (!filePath) continue;
+      this.cancelDownload(filePath);
       try {
-        await fs.promises.unlink(model.path);
-        model.downloaded = false;
-        model.path = undefined;
+        await fs.promises.unlink(filePath);
       } catch (error) {
-        getLogger().error(`ModelManager: Error deleting model: ${name}`, error);
-        return false;
-      }
-    }
-
-    if (model.draftPath && fs.existsSync(model.draftPath)) {
-      try {
-        await fs.promises.unlink(model.draftPath);
-        model.draftPath = undefined;
-      } catch (error) {
-        getLogger().error(
-          `ModelManager: Error deleting MTP drafter for ${name}`,
-          error,
-        );
-        return false;
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          getLogger().error(
+            `ModelManager: Error deleting model: ${name}`,
+            error,
+          );
+          this.pollRendererModelState();
+          return false;
+        }
       }
     }
 
@@ -234,9 +234,14 @@ class ModelManager {
     const result: ModelState = {};
 
     for (const model of Object.values(this.models)) {
+      const baseDownload = this.downloadItems[model.path];
+      const draftDownload =
+        model.draftPath && this.downloadItems[model.draftPath];
       const downloadItem =
-        this.downloadItems[`${model.name}:draft`] ||
-        this.downloadItems[model.name];
+        this.downloadItems[model.name] ||
+        (baseDownload && baseDownload.getState() !== "completed"
+          ? baseDownload
+          : draftDownload || baseDownload);
       const downloadState: DownloadState | undefined = downloadItem
         ? {
             totalBytes: downloadItem.getTotalBytes(),
@@ -259,6 +264,7 @@ class ModelManager {
         homepage: model.homepage,
         draftUrl: model.draftUrl,
         draftPath: model.draftPath,
+        draftType: model.draftType,
         mtpMode: model.mtpMode,
         mtpDraftTokens: model.mtpDraftTokens,
         runtimePreset: model.runtimePreset,
@@ -285,21 +291,18 @@ class ModelManager {
       return false;
     }
     if (getDebugManager().store.get("simulateDownload")) {
-      return "downloaded" in model && Boolean(model.downloaded);
+      const simulated = this.downloadItems[model.name];
+      return simulated
+        ? simulated.getState() === "completed"
+        : "downloaded" in model && Boolean(model.downloaded);
     }
 
-    const existsOnDisk = isModelOnDisk(model);
-    const draftExists =
-      !model.draftUrl || fs.existsSync(getModelDraftPath(model));
-    const activeDownloads = [
-      this.downloadItems[model.name],
-      this.downloadItems[`${model.name}:draft`],
-    ].filter(Boolean);
-    const isDownloading = activeDownloads.some(
-      (item) => item.getState() !== "completed",
+    const basePath =
+      "path" in model && model.path ? model.path : getModelPath(model);
+    return (
+      this.isFileReady(basePath) &&
+      (!model.draftUrl || this.isFileReady(getModelDraftPath(model)))
     );
-
-    return existsOnDisk && draftExists && !isDownloading;
   }
 
   /**
@@ -418,120 +421,94 @@ class ModelManager {
     return name;
   }
 
-  /**
-   * Handles the will-download event
-   *
-   * @param downloadItem
-   */
+  private requestDownload(filePath: string, url: string) {
+    if (
+      this.isFileReady(filePath) ||
+      this.requestedDownloads.has(filePath) ||
+      this.downloadItems[filePath]?.getState() === "progressing"
+    ) {
+      return;
+    }
+    this.requestedDownloads.set(filePath, url);
+    try {
+      session.defaultSession.downloadURL(url);
+    } catch (error) {
+      this.requestedDownloads.delete(filePath);
+      throw error;
+    }
+  }
+
   private onSessionWillDownload(
     event: Electron.Event,
     downloadItem: DownloadItem,
   ) {
     const urlChain = downloadItem.getURLChain();
-    const urlStr = urlChain[0];
-    const modelKey = Object.keys(this.models).find((k) => {
-      const model = this.models[k];
-      return [model.url, model.draftUrl].some(
-        (modelUrl) => modelUrl && urlChain.includes(modelUrl),
-      );
-    });
-    const model = this.models[modelKey];
-
-    if (!model) {
-      getLogger().info(
-        `ModelManager: Handling will-download event for ${urlStr}, but did not find matching model. Disallowing download.`,
-      );
+    const requested = Array.from(this.requestedDownloads).find(([, url]) =>
+      urlChain.includes(url),
+    );
+    if (!requested) {
       event.preventDefault();
-      return false;
+      return;
     }
 
-    // Check if there's already a download in progress for this model
-    const isDraft = Boolean(
-      model.draftUrl && urlChain.includes(model.draftUrl),
-    );
-    const downloadKey = isDraft ? `${model.name}:draft` : model.name;
-    const existingDownload = this.downloadItems[downloadKey];
-    if (existingDownload && existingDownload.getState() === "progressing") {
-      getLogger().info(
-        `ModelManager: Download already in progress for model ${model.name}. Disallowing duplicate download.`,
-      );
-      event.preventDefault();
-      return false;
-    }
-
-    getLogger().info(
-      `ModelManager: Handling will-download event for model ${model.name}. Allowing download.`,
-    );
-
-    model.path = getModelPath(model);
-    model.draftPath = model.draftUrl ? getModelDraftPath(model) : undefined;
-    model.downloaded = false;
-    this.downloadItems[downloadKey] = downloadItem;
-
-    downloadItem.setSavePath(
-      isDraft ? getModelDraftPath(model) : getModelPath(model),
-    );
+    const [filePath] = requested;
+    this.requestedDownloads.delete(filePath);
+    this.downloadItems[filePath] = downloadItem;
+    downloadItem.setSavePath(filePath);
     downloadItem.once("done", (_event, state) => {
-      if (
-        state === "completed" &&
-        !isDraft &&
-        model.draftUrl &&
-        !fs.existsSync(getModelDraftPath(model))
-      ) {
-        session.defaultSession.downloadURL(model.draftUrl);
+      // A cancelled or replaced item may still deliver its completion event.
+      if (this.downloadItems[filePath] !== downloadItem) return;
+      for (const [draftPath, draft] of this.queuedDrafters) {
+        if (draft.basePath !== filePath) continue;
+        this.queuedDrafters.delete(draftPath);
+        if (state === "completed") {
+          try {
+            this.requestDownload(draftPath, draft.url);
+          } catch (error) {
+            getLogger().error(
+              `Could not start drafter download: ${draftPath}`,
+              error,
+            );
+          }
+        }
       }
-
       this.pollRendererModelState();
     });
     this.pollRendererModelState();
-
-    return true;
   }
 
-  /**
-   * Cancels a download by name
-   *
-   * @param name
-   */
-  private cancelDownload(model: ManagedModel) {
-    for (const downloadKey of [model.name, `${model.name}:draft`]) {
-      const downloadItem = this.downloadItems[downloadKey];
-      if (!downloadItem || downloadItem.getState() === "completed") continue;
+  private isFileReady(filePath: string): boolean {
+    const item = this.downloadItems[filePath];
+    return (
+      !this.requestedDownloads.has(filePath) &&
+      (!item || item.getState() === "completed") &&
+      fs.existsSync(filePath)
+    );
+  }
 
+  private cancelDownload(filePath: string) {
+    this.requestedDownloads.delete(filePath);
+    this.queuedDrafters.delete(filePath);
+    for (const [draftPath, draft] of this.queuedDrafters) {
+      if (draft.basePath === filePath) this.queuedDrafters.delete(draftPath);
+    }
+    const downloadItem = this.downloadItems[filePath];
+    delete this.downloadItems[filePath];
+    if (downloadItem?.getState() === "progressing") {
       try {
         downloadItem.cancel();
       } catch (error) {
-        getLogger().error(
-          `ModelManager: Error canceling download: ${model.name}`,
-          error,
-        );
+        getLogger().error(`Could not cancel download: ${filePath}`, error);
       }
-
-      delete this.downloadItems[downloadKey];
     }
   }
 
-  /**
-   * Cancels all downloads
-   */
   private cancelAllDownloads() {
-    for (const model of Object.values(this.models)) {
-      this.cancelDownload(model);
+    this.queuedDrafters.clear();
+    this.requestedDownloads.clear();
+    for (const filePath of Object.keys(this.downloadItems)) {
+      this.cancelDownload(filePath);
     }
-  }
-
-  /**
-   * Returns true if the model is downloading
-   *
-   * @param model
-   * @returns
-   */
-  private isModelDownloading(model: ManagedModel) {
-    return [model.name, `${model.name}:draft`].some(
-      (key) =>
-        this.downloadItems[key] &&
-        this.downloadItems[key].getState() !== "completed",
-    );
   }
 }
 
@@ -570,13 +547,15 @@ export function getModelPath(model: Model): string {
 
 export function getModelDraftPath(model: Model): string {
   if (!model.draftUrl) {
-    throw new Error(`Model ${model.name} does not have an MTP drafter`);
+    throw new Error(`Model ${model.name} does not have a drafter`);
   }
 
   return path.join(
     app.getPath("userData"),
     "models",
-    path.basename(new URL(model.draftUrl).pathname),
+    path
+      .basename(new URL(model.draftUrl).pathname)
+      .replace(/\.gguf_file$/, ".gguf"),
   );
 }
 

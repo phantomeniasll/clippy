@@ -6,6 +6,7 @@ import { ANIMATION_KEYS_BRACKETS } from "../clippy-animation-helpers";
 import { useChat } from "../contexts/ChatContext";
 import { clippyApi, electronAi } from "../clippyApi";
 import { useSharedState } from "../contexts/SharedStateContext";
+import { usesLlamaServer } from "../../models";
 
 export type ChatProps = {
   style?: React.CSSProperties;
@@ -32,7 +33,7 @@ export function Chat({ style }: ChatProps) {
   const selectedModel = settings.selectedModel
     ? models[settings.selectedModel]
     : undefined;
-  const useLlamaServerBackend = Boolean(selectedModel?.mtpMode);
+  const useLlamaServerBackend = usesLlamaServer(selectedModel);
 
   const handleAbortMessage = () => {
     if (useLlamaServerBackend) {
