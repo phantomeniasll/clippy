@@ -128,6 +128,8 @@ export const SettingsModel: React.FC = () => {
         use them too.
       </p>
 
+      <AddModel onAdded={selectModelRow} />
+
       <TableView
         key={tableKey}
         columns={columns}
@@ -150,8 +152,6 @@ export const SettingsModel: React.FC = () => {
           totalMemory={system?.totalMemory || 0}
         />
       )}
-
-      <AddModel onAdded={selectModelRow} />
     </div>
   );
 };
@@ -200,14 +200,30 @@ const FamilyDetails: React.FC<{
     item.bundledWith.includes(quant.id),
   );
 
+  const quantRepo = quant.files[0].repo;
+
   return (
-    <div style={{ marginTop: 15 }}>
-      <strong>{family.name}</strong>
+    <fieldset style={{ marginTop: 15 }}>
+      <legend>{family.name}</legend>
       <p>{family.description}</p>
       <p>
         <a href={family.homepage} target="_blank" rel="noopener noreferrer">
-          Visit Homepage
+          Model homepage
         </a>
+      </p>
+      <p>
+        GGUF quants by {formatPublisher(quantRepo)} from{" "}
+        <a
+          href={`https://huggingface.co/${quantRepo}`}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {quantRepo}
+        </a>
+        . <code>UD-</code> quants are Unsloth Dynamic: sensitive layers stay at
+        higher precision, so they beat plain quants of the same size.
+        {quant.id.startsWith("QAT") &&
+          " QAT builds come from quantization-aware training and lose almost nothing at 4 bits."}
       </p>
 
       <div className="field-row-stacked">
@@ -274,7 +290,7 @@ const FamilyDetails: React.FC<{
           clippyApi.ensureCatalogModel(family.id, quant.id, table?.id)
         }
       />
-    </div>
+    </fieldset>
   );
 };
 
@@ -286,8 +302,8 @@ const ModelDetails: React.FC<{
   const fit = getMemoryFit(model.size + 1.5e9, totalMemory);
 
   return (
-    <div style={{ marginTop: 15 }}>
-      <strong>{model.name}</strong>
+    <fieldset style={{ marginTop: 15 }}>
+      <legend>{model.name}</legend>
       {model.description && <p>{model.description}</p>}
       <p>
         {formatBytes(model.size)} — {MEMORY_FIT_LABELS[fit]}
@@ -309,7 +325,7 @@ const ModelDetails: React.FC<{
         speculative={model.speculative}
         onEnsure={async () => model.id}
       />
-    </div>
+    </fieldset>
   );
 };
 
@@ -499,16 +515,16 @@ const AddModel: React.FC<{ onAdded: (id: string) => void }> = ({ onAdded }) => {
   };
 
   return (
-    <fieldset style={{ marginTop: 15 }}>
-      <legend>Add another model</legend>
+    <fieldset style={{ marginBottom: 15 }}>
+      <legend>Add a model that is not in the list</legend>
       <div className="field-row-stacked">
         <label htmlFor="huggingFaceSource">
-          Paste a Hugging Face link, a repository (owner/name), or
-          owner/name:quant
+          Paste a Hugging Face link or repository name here:
         </label>
         <input
           id="huggingFaceSource"
-          placeholder="https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF"
+          type="text"
+          placeholder="e.g. unsloth/Qwen4-35B-A3B-GGUF"
           value={source}
           onChange={(event) => setSource(event.target.value)}
           onKeyDown={(event) => {
@@ -574,6 +590,13 @@ const AddModel: React.FC<{ onAdded: (id: string) => void }> = ({ onAdded }) => {
     </fieldset>
   );
 };
+
+function formatPublisher(repo: string): string {
+  const owner = repo.split("/")[0];
+  return owner === "unsloth"
+    ? "Unsloth"
+    : owner.charAt(0).toUpperCase() + owner.slice(1);
+}
 
 function getErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
