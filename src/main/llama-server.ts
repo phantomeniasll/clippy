@@ -88,8 +88,7 @@ class LlamaServerManager {
       // ran without MTP. Keep the known-good graph for that preset.
       speculative:
         Boolean(model?.speculative) &&
-        (model?.speculativeEnabled !== false || model?.preset === "qwen3.8") &&
-        !isQwen4MtpUnsafe(model),
+        (model?.speculativeEnabled !== false || model?.preset === "qwen3.8"),
       forceCpu: Boolean(options.forceCpu),
       contextSize: settings.contextSize || 16384,
     };
@@ -152,7 +151,7 @@ class LlamaServerManager {
     });
 
     const child = spawn(executable, args, {
-      env: process.env,
+      env: getServerEnv(model),
       stdio: ["ignore", "pipe", "pipe"],
     });
     this.child = child;
@@ -777,21 +776,24 @@ function classifyFailure(
 }
 
 /**
- * llama.cpp b13045's Qwen4 MTP path faults on ROCm: with draft sampling on
- * the GPU it emits garbage token ids, without it the GPU hits a page fault,
- * and on the Radeon 860M that has hung the whole machine. Run Qwen4 without
- * MTP there until upstream fixes it; CLIPPY_QWEN4_MTP=1 forces it back on.
+ * Extra environment for llama-server.
+ *
+ * With unified memory on ROCm (CLIPPY_LLAMA_BACKEND=rocm sets it for the
+ * Radeon 860M), llama.cpp's HIP graphs replay stale per-token data from the
+ * managed compute buffer. Qwen4 then repeats the previous token after the
+ * first one, and MTP aborts on garbage token ids. Graphs gave no decode
+ * speedup in that mode, so Qwen4 runs without them. The Nix llama.cpp also
+ * carries a patch that does this for every model; this covers other builds.
  */
-function isQwen4MtpUnsafe(model?: ManagedModel): boolean {
-  if (model?.preset !== "qwen4") return false;
-  if (process.env.CLIPPY_QWEN4_MTP === "1") return false;
-  const unsafe = process.env.CLIPPY_LLAMA_BACKEND?.toLowerCase() === "rocm";
-  if (unsafe) {
-    getLogger().warn(
-      "Qwen4 MTP is disabled on ROCm (llama.cpp b13045 GPU fault); set CLIPPY_QWEN4_MTP=1 to force it",
-    );
+function getServerEnv(model: ManagedModel): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  if (
+    model.preset === "qwen4" &&
+    process.env.CLIPPY_LLAMA_BACKEND?.toLowerCase() === "rocm"
+  ) {
+    env.GGML_CUDA_DISABLE_GRAPHS = "1";
   }
-  return unsafe;
+  return env;
 }
 
 function shouldUseCpuForQwen38(): boolean {

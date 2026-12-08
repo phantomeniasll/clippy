@@ -281,14 +281,6 @@ const FamilyDetails: React.FC<{
           " Loading will probably fail or swap heavily. Pick a smaller quant."}
         {quant.note ? ` ${quant.note}` : ""}
       </p>
-      {family.preset === "qwen4" && (
-        <p>
-          On AMD (ROCm) GPUs, Clippy currently runs Qwen4 without MTP even if
-          the box below is ticked: llama.cpp b13045 crashes the GPU in
-          Qwen4&apos;s MTP path. Without MTP it still decodes at about 100
-          tokens/s on a Radeon 860M.
-        </p>
-      )}
 
       <ModelActions
         id={id}
