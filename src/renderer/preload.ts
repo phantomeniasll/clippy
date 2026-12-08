@@ -10,9 +10,11 @@ import {
   ChatWithMessages,
   LlamaServerChatChunk,
   LlamaServerChatRequest,
+  LlamaServerStartOptions,
 } from "../types/interfaces";
 import { DebugState } from "../debugState";
 import { BubbleView } from "./contexts/BubbleViewContext";
+import { HuggingFaceOption } from "../models";
 
 const clippyApi: ClippyApi = {
   // Window
@@ -41,16 +43,35 @@ const clippyApi: ClippyApi = {
   // Models
   updateModelState: () =>
     ipcRenderer.invoke(IpcMessages.STATE_UPDATE_MODEL_STATE),
-  downloadModelByName: (name: string) =>
-    ipcRenderer.invoke(IpcMessages.DOWNLOAD_MODEL_BY_NAME, name),
-  deleteModelByName: (name: string) =>
-    ipcRenderer.invoke(IpcMessages.DELETE_MODEL_BY_NAME, name),
-  removeModelByName: (name: string) =>
-    ipcRenderer.invoke(IpcMessages.REMOVE_MODEL_BY_NAME, name),
+  downloadModel: (id: string) =>
+    ipcRenderer.invoke(IpcMessages.DOWNLOAD_MODEL, id),
+  cancelModelDownload: (id: string) =>
+    ipcRenderer.invoke(IpcMessages.CANCEL_MODEL_DOWNLOAD, id),
+  ensureCatalogModel: (
+    familyId: string,
+    quantId: string,
+    ngramTableId?: string,
+  ) =>
+    ipcRenderer.invoke(
+      IpcMessages.ENSURE_CATALOG_MODEL,
+      familyId,
+      quantId,
+      ngramTableId,
+    ),
+  setModelSpeculative: (id: string, enabled: boolean) =>
+    ipcRenderer.invoke(IpcMessages.SET_MODEL_SPECULATIVE, id, enabled),
+  deleteModel: (id: string) => ipcRenderer.invoke(IpcMessages.DELETE_MODEL, id),
+  removeModel: (id: string) => ipcRenderer.invoke(IpcMessages.REMOVE_MODEL, id),
   deleteAllModels: () => ipcRenderer.invoke(IpcMessages.DELETE_ALL_MODELS),
   addModelFromFile: () => ipcRenderer.invoke(IpcMessages.ADD_MODEL_FROM_FILE),
-  startLlamaServer: (modelName: string) =>
-    ipcRenderer.invoke(IpcMessages.LLAMA_SERVER_START, modelName),
+  resolveHuggingFaceSource: (source: string) =>
+    ipcRenderer.invoke(IpcMessages.RESOLVE_HUGGING_FACE_SOURCE, source),
+  addModelFromHuggingFace: (option: HuggingFaceOption) =>
+    ipcRenderer.invoke(IpcMessages.ADD_MODEL_FROM_HUGGING_FACE, option),
+  startLlamaServer: (modelId: string, options?: LlamaServerStartOptions) =>
+    ipcRenderer.invoke(IpcMessages.LLAMA_SERVER_START, modelId, options),
+  getLlamaServerLastError: () =>
+    ipcRenderer.invoke(IpcMessages.LLAMA_SERVER_LAST_ERROR),
   stopLlamaServer: () => ipcRenderer.invoke(IpcMessages.LLAMA_SERVER_STOP),
   llamaServerChat: async (
     request: LlamaServerChatRequest,

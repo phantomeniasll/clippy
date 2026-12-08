@@ -1,6 +1,9 @@
 import { app } from "electron";
+import { execFile } from "child_process";
 import { Versions } from "../../types/interfaces";
-import { getPackageJson } from "./getPackage";
+import { getLlamaServerExecutable } from "../llama-server";
+
+let llamaCppVersion: Promise<string> | undefined;
 
 /**
  * Get the versions of the application
@@ -11,14 +14,23 @@ export async function getVersions(): Promise<Versions> {
   const versions = {
     ...process.versions,
     clippy: app.getVersion(),
-    nodeLlamaCpp: await readPackageVersion("node-llama-cpp"),
+    llamaCpp: await getLlamaCppVersion(),
   } as Versions;
 
   return versions;
 }
 
-async function readPackageVersion(packageName: string): Promise<string | null> {
-  const packageJson = await getPackageJson(packageName);
-
-  return packageJson?.version || null;
+function getLlamaCppVersion(): Promise<string> {
+  llamaCppVersion ??= new Promise((resolve) => {
+    execFile(
+      getLlamaServerExecutable(),
+      ["--version"],
+      { timeout: 10_000 },
+      (error, stdout, stderr) => {
+        const match = `${stdout}\n${stderr}`.match(/build (\d+)/);
+        resolve(match ? `b${match[1]}` : error ? "unavailable" : "unknown");
+      },
+    );
+  });
+  return llamaCppVersion;
 }

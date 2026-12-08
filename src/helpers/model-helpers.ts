@@ -1,17 +1,11 @@
 import { ManagedModel, ModelState } from "../models";
 
 export function isModelDownloading(model?: ManagedModel) {
-  return (
-    model && !!model.downloadState && model.downloadState.state !== "completed"
-  );
+  return model?.download?.state === "progressing";
 }
 
 export function isModelReady(model?: ManagedModel) {
-  return (
-    model &&
-    model.downloaded &&
-    (!model.downloadState || model.downloadState.state === "completed")
-  );
+  return Boolean(model?.downloaded);
 }
 
 export function areAnyModelsReadyOrDownloading(models: ModelState) {

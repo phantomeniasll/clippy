@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { clippyApi } from "../clippyApi";
 import { useSharedState } from "../contexts/SharedStateContext";
-import { DEFAULT_SYSTEM_PROMPT } from "../../sharedState";
-import { Checkbox } from "./Checkbox";
+import { CONTEXT_SIZES, DEFAULT_SYSTEM_PROMPT } from "../../sharedState";
+import type { ReasoningEffort } from "../../sharedState";
 
 export const SettingsParameters: React.FC = () => {
   const { settings } = useSharedState();
@@ -11,7 +11,11 @@ export const SettingsParameters: React.FC = () => {
   );
   const [tempTopK, setTempTopK] = useState(settings.topK);
   const [tempTemperature, setTempTemperature] = useState(settings.temperature);
-  const [tempUseMtp, setTempUseMtp] = useState(settings.useMtp ?? true);
+  const [tempContextSize, setTempContextSize] = useState(
+    settings.contextSize ?? 16384,
+  );
+  const [tempReasoningEffort, setTempReasoningEffort] =
+    useState<ReasoningEffort>(settings.reasoningEffort ?? "xhigh");
 
   // Update settings on unmount so that the user editing preferences
   // doesn't rapidly reload the model
@@ -21,7 +25,8 @@ export const SettingsParameters: React.FC = () => {
         tempSystemPrompt !== settings.systemPrompt ||
         tempTopK !== settings.topK ||
         tempTemperature !== settings.temperature ||
-        tempUseMtp !== settings.useMtp;
+        tempContextSize !== settings.contextSize ||
+        tempReasoningEffort !== settings.reasoningEffort;
 
       if (isNewSettings) {
         clippyApi.setState("settings", {
@@ -29,11 +34,18 @@ export const SettingsParameters: React.FC = () => {
           systemPrompt: tempSystemPrompt,
           topK: tempTopK,
           temperature: tempTemperature,
-          useMtp: tempUseMtp,
+          contextSize: tempContextSize,
+          reasoningEffort: tempReasoningEffort,
         });
       }
     };
-  }, [tempSystemPrompt, tempTopK, tempTemperature, tempUseMtp]);
+  }, [
+    tempSystemPrompt,
+    tempTopK,
+    tempTemperature,
+    tempContextSize,
+    tempReasoningEffort,
+  ]);
 
   const handleSystemPromptReset = useCallback(() => {
     const confirmed = window.confirm(
@@ -72,15 +84,44 @@ export const SettingsParameters: React.FC = () => {
       </fieldset>
       <fieldset style={{ marginTop: "20px" }}>
         <legend>Parameters</legend>
-        <Checkbox
-          id="useMtp"
-          label="Enable multi-token prediction (MTP) when supported"
-          checked={tempUseMtp}
-          onChange={setTempUseMtp}
-        />
+        <div className="field-row">
+          <label htmlFor="contextSize">Context size</label>
+          <select
+            id="contextSize"
+            value={tempContextSize}
+            onChange={(event) => setTempContextSize(Number(event.target.value))}
+          >
+            {CONTEXT_SIZES.map((size) => (
+              <option key={size} value={size}>
+                {size / 1024}K tokens
+              </option>
+            ))}
+          </select>
+        </div>
         <p>
-          Uses the modern Vulkan llama.cpp backend for compatible Gemma 4 and
-          Qwen3.6 models. Other models continue to use Clippy's normal backend.
+          How much of the conversation the model remembers. Larger contexts use
+          more memory; older messages are dropped automatically when a chat gets
+          longer. Applies the next time a model loads. Speculative decoding
+          (MTP) is set per model in the Model tab.
+        </p>
+        <div className="field-row">
+          <label htmlFor="reasoningEffort">Reasoning effort</label>
+          <select
+            id="reasoningEffort"
+            value={tempReasoningEffort}
+            onChange={(event) =>
+              setTempReasoningEffort(event.target.value as ReasoningEffort)
+            }
+          >
+            <option value="off">Direct (thinking off)</option>
+            <option value="low">Low (fast)</option>
+            <option value="medium">Medium (balanced)</option>
+            <option value="xhigh">Extra high (thorough)</option>
+          </select>
+        </div>
+        <p>
+          Qwen models apply their official reasoning presets per request. For
+          Qwen4, Medium maps to its "high" level.
         </p>
         <div className="field-row">
           <label htmlFor="topK">Top K</label>

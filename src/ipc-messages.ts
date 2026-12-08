@@ -9,16 +9,22 @@ export const IpcMessages = {
   POPUP_APP_MENU: "clippy_popup_app_menu",
 
   // Model messages
-  DOWNLOAD_MODEL_BY_NAME: "clippy_download_model_by_name",
-  REMOVE_MODEL_BY_NAME: "clippy_remove_model_by_name",
-  DELETE_MODEL_BY_NAME: "clippy_delete_model_by_name",
+  DOWNLOAD_MODEL: "clippy_download_model",
+  CANCEL_MODEL_DOWNLOAD: "clippy_cancel_model_download",
+  ENSURE_CATALOG_MODEL: "clippy_ensure_catalog_model",
+  SET_MODEL_SPECULATIVE: "clippy_set_model_speculative",
+  REMOVE_MODEL: "clippy_remove_model",
+  DELETE_MODEL: "clippy_delete_model",
   DELETE_ALL_MODELS: "clippy_delete_all_models",
   ADD_MODEL_FROM_FILE: "clippy_add_model_from_file",
+  RESOLVE_HUGGING_FACE_SOURCE: "clippy_resolve_hugging_face_source",
+  ADD_MODEL_FROM_HUGGING_FACE: "clippy_add_model_from_hugging_face",
   LLAMA_SERVER_START: "clippy_llama_server_start",
   LLAMA_SERVER_STOP: "clippy_llama_server_stop",
   LLAMA_SERVER_CHAT: "clippy_llama_server_chat",
   LLAMA_SERVER_CHAT_CHUNK: "clippy_llama_server_chat_chunk",
   LLAMA_SERVER_ABORT: "clippy_llama_server_abort",
+  LLAMA_SERVER_LAST_ERROR: "clippy_llama_server_last_error",
 
   // State messages
   STATE_UPDATE_MODEL_STATE: "clippy_state_update_model_state",

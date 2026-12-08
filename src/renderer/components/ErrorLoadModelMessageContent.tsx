@@ -1,20 +1,29 @@
+import { useState } from "react";
+
 import { clippyApi } from "../clippyApi";
 import { useSharedState } from "../contexts/SharedStateContext";
+import { useChat } from "../contexts/ChatContext";
+import { LlamaServerError } from "../../types/interfaces";
 
 interface ErrorLoadModelMessageContentProps {
-  error: string;
+  error: unknown;
+  details?: LlamaServerError | null;
 }
 
 export const ErrorLoadModelMessageContent: React.FC<
   ErrorLoadModelMessageContentProps
-> = ({ error }) => {
+> = ({ error, details }) => {
   const { settings } = useSharedState();
+  const { loadModel, isModelLoading } = useChat();
+  const [showLog, setShowLog] = useState(false);
+  const errorText = formatError(error);
 
   const handleCopyDebugInfo = async () => {
     clippyApi.clipboardWrite({
       text: JSON.stringify(
         {
-          error,
+          error: errorText,
+          details,
           settings,
           state: await clippyApi.getDebugInfo(),
         },
@@ -27,20 +36,51 @@ export const ErrorLoadModelMessageContent: React.FC<
   return (
     <div>
       <p>
-        Sadly, Clippy failed to successfully load the model. This could be an
-        issue with Clippy itself, the selected model, or your system. You can
-        report this error at{" "}
-        <a
-          href="https://github.com/felixrieseberg/clippy/issues"
-          target="_blank"
-        >
-          github.com/felixrieseberg/clippy/issues
-        </a>
-        . Please include both the error message and the debug information.
+        <strong>{details?.title || "Clippy could not load the model."}</strong>
       </p>
-      <button onClick={handleCopyDebugInfo}>Copy error and debug info</button>
-      <p>The error was:</p>
-      <pre>{`${error}`}</pre>
+      <p>{details?.hint || errorText}</p>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        {details?.canRetryOnCpu && (
+          <button
+            disabled={isModelLoading}
+            onClick={() => void loadModel({ forceCpu: true })}
+          >
+            Retry on CPU
+          </button>
+        )}
+        <button disabled={isModelLoading} onClick={() => void loadModel()}>
+          Try again
+        </button>
+        {details?.logTail?.length ? (
+          <button onClick={() => setShowLog(!showLog)}>
+            {showLog ? "Hide log" : "Show log"}
+          </button>
+        ) : null}
+        <button onClick={handleCopyDebugInfo}>Copy debug info</button>
+      </div>
+      {showLog && details?.logTail && (
+        <pre style={{ maxHeight: 200, overflow: "auto", fontSize: "0.8em" }}>
+          {details.logTail.slice(-20).join("\n")}
+        </pre>
+      )}
     </div>
   );
 };
+
+function formatError(error: unknown): string {
+  const text =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : safeStringify(error);
+  return text.replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+}
+
+function safeStringify(value: unknown): string {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}

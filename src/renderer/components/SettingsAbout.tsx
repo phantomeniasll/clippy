@@ -18,8 +18,8 @@ export const SettingsAbout: React.FC = () => {
         <legend>Version</legend>
         <p>
           Clippy <code>{versions.clippy || "Unknown"}</code> (with Electron{" "}
-          <code>{versions.electron || "Unknown"}</code> and Node-llama-cpp:{" "}
-          <code>{versions.nodeLlamaCpp || "Unknown"})</code>
+          <code>{versions.electron || "Unknown"}</code> and llama.cpp{" "}
+          <code>{versions.llamaCpp || "Unknown"})</code>
         </p>
       </fieldset>
       <p>
@@ -39,12 +39,8 @@ export const SettingsAbout: React.FC = () => {
           Electron
         </a>{" "}
         and{" "}
-        <a href="https://node-llama-cpp.withcat.ai/" target="_blank">
-          node-llama-cpp
-        </a>
-        , embedded using{" "}
-        <a href="https://github.com/electron/llm" target="_blank">
-          @electron/llm
+        <a href="https://github.com/ggml-org/llama.cpp" target="_blank">
+          llama.cpp
         </a>
         . The whimsical retro design was made possible by{" "}
         <a href="https://github.com/jdan" target="_blank">

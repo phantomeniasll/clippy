@@ -1,5 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useChat } from "../contexts/ChatContext";
+import { useSharedState } from "../contexts/SharedStateContext";
+import { isModelDownloading } from "../../helpers/model-helpers";
+
 export type ChatInputProps = {
   onSend: (message: string) => void;
   onAbort: () => void;
@@ -8,30 +11,37 @@ export type ChatInputProps = {
 export function ChatInput({ onSend, onAbort }: ChatInputProps) {
   const { status } = useChat();
   const [message, setMessage] = useState("");
-  const { isModelLoaded } = useChat();
+  const { isModelLoaded, isModelLoading, loadModel } = useChat();
+  const { settings, models } = useSharedState();
+  const selectedModel = settings.selectedModel
+    ? models[settings.selectedModel]
+    : undefined;
+  // Models are never loaded automatically, so offer loading right here.
+  const canLoad =
+    !isModelLoaded && !isModelLoading && Boolean(selectedModel?.downloaded);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Clippy is busy from the moment a message is sent: first while the model
+  // thinks, then while it writes the answer. Both phases can be aborted.
+  const isBusy = status === "thinking" || status === "responding";
 
   const handleSend = useCallback(() => {
     const trimmedMessage = message.trim();
 
-    if (trimmedMessage) {
+    // Keep what the user typed while an answer is still being generated.
+    if (trimmedMessage && !isBusy) {
       onSend(trimmedMessage);
       setMessage("");
     }
-  }, [message, onSend]);
-
-  const handleAbort = useCallback(() => {
-    setMessage("");
-    onAbort();
-  }, [onAbort]);
+  }, [message, onSend, isBusy]);
 
   const handleSendOrAbort = useCallback(() => {
-    if (status === "responding") {
-      handleAbort();
+    if (isBusy) {
+      onAbort();
     } else {
       handleSend();
     }
-  }, [status, handleSend, handleAbort]);
+  }, [isBusy, handleSend, onAbort]);
 
   const buttonStyle: React.CSSProperties = {
     alignSelf: "flex-end",
@@ -46,21 +56,28 @@ export function ChatInput({ onSend, onAbort }: ChatInputProps) {
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
-      const trimmedMessage = message.trim();
-
-      if (trimmedMessage) {
-        onSend(trimmedMessage);
-        setMessage("");
-      }
-
+      handleSend();
+      e.preventDefault();
+      e.stopPropagation();
+    } else if (e.key === "Escape" && isBusy) {
+      onAbort();
       e.preventDefault();
       e.stopPropagation();
     }
   };
 
   const placeholder = isModelLoaded
-    ? "Type a message, press Enter to send..."
-    : "This is your chat input, we're just waiting for a model to load...";
+    ? isBusy
+      ? "Clippy is answering... press Esc or Abort to stop."
+      : "Type a message, press Enter to send..."
+    : isModelLoading
+      ? `Loading ${selectedModel?.name || "the model"}...`
+      : selectedModel?.downloaded
+        ? `Select Load Model to start chatting with ${selectedModel.name}.`
+        : isModelDownloading(selectedModel) ||
+            Object.values(models).some(isModelDownloading)
+          ? "Downloading a model... Load it once the download finishes."
+          : "No model yet. Download one in Settings → Model.";
 
   return (
     <div style={{ display: "flex", alignItems: "flex-end" }}>
@@ -80,13 +97,20 @@ export function ChatInput({ onSend, onAbort }: ChatInputProps) {
           width: 80,
         }}
       />
-      <button
-        disabled={!isModelLoaded}
-        style={buttonStyle}
-        onClick={handleSendOrAbort}
-      >
-        {status === "responding" ? "Abort" : "Send"}
-      </button>
+      {canLoad ? (
+        <button style={buttonStyle} onClick={() => void loadModel()}>
+          Load Model
+        </button>
+      ) : (
+        <button
+          disabled={!isModelLoaded && !isBusy}
+          style={buttonStyle}
+          onClick={handleSendOrAbort}
+          title={isBusy ? "Stop the answer (Esc)" : "Send (Enter)"}
+        >
+          {isBusy ? "Abort" : "Send"}
+        </button>
+      )}
     </div>
   );
 }

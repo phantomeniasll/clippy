@@ -10,9 +10,6 @@ class DebugManager {
     this.store = new Store<DebugState>({
       name: "debug",
       defaults: {
-        simulateDownload: false,
-        simulateLoadModel: false,
-        simulateNoModelsDownloaded: false,
         openDevToolsOnStart: false,
         enableDragDebug: false,
       },

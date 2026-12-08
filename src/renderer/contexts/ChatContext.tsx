@@ -5,23 +5,23 @@ import {
   ReactNode,
   useEffect,
   useCallback,
+  useRef,
 } from "react";
 import { Message } from "../components/Message";
-import { clippyApi, electronAi } from "../clippyApi";
+import { clippyApi } from "../clippyApi";
 import { SharedStateContext } from "./SharedStateContext";
-import { areAnyModelsReadyOrDownloading } from "../../helpers/model-helpers";
+import {
+  areAnyModelsReadyOrDownloading,
+  isModelDownloading,
+} from "../../helpers/model-helpers";
 import { WelcomeMessageContent } from "../components/WelcomeMessageContent";
-import { ChatRecord, MessageRecord } from "../../types/interfaces";
-import { useDebugState } from "./DebugContext";
-import { ANIMATION_KEYS_BRACKETS } from "../clippy-animation-helpers";
+import {
+  ChatRecord,
+  LlamaServerStartOptions,
+  MessageRecord,
+} from "../../types/interfaces";
 import { ErrorLoadModelMessageContent } from "../components/ErrorLoadModelMessageContent";
-
-import type {
-  LanguageModelPrompt,
-  LanguageModelCreateOptions,
-  LanguageModelPromptRole,
-  LanguageModelPromptType,
-} from "@electron/llm";
+import { MODEL_CATALOG } from "../../catalog";
 
 type ClippyNamedStatus =
   | "welcome"
@@ -39,6 +39,10 @@ export type ChatContextType = {
   status: ClippyNamedStatus;
   setStatus: (status: ClippyNamedStatus) => void;
   isModelLoaded: boolean;
+  isModelLoading: boolean;
+  loadedModelName?: string;
+  loadModel: (options?: LlamaServerStartOptions) => Promise<void>;
+  unloadModel: () => Promise<void>;
   isChatWindowOpen: boolean;
   setIsChatWindowOpen: (isChatWindowOpen: boolean) => void;
   answerReady: boolean;
@@ -69,12 +73,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [animationKey, setAnimationKey] = useState<string>("");
   const [status, setStatus] = useState<ClippyNamedStatus>("welcome");
   const [isModelLoaded, setIsModelLoaded] = useState(false);
+  const [isModelLoading, setIsModelLoading] = useState(false);
+  const [loadedModelName, setLoadedModelName] = useState<string>();
   const { settings, models } = useContext(SharedStateContext);
-  const debug = useDebugState();
   const [isChatWindowOpen, setIsChatWindowOpen] = useState(false);
   const [answerReady, setAnswerReady] = useState(false);
   const [hasPerformedStartupCheck, setHasPerformedStartupCheck] =
     useState(false);
+  const isLoadingModelRef = useRef(false);
 
   useEffect(() => {
     if (isChatWindowOpen) setAnswerReady(false);
@@ -93,36 +99,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     return () => clippyApi.offToggleChatRequested();
   }, []);
 
-  const getSystemPrompt = useCallback(() => {
-    return settings.systemPrompt.replace(
-      "[LIST OF ANIMATIONS]",
-      ANIMATION_KEYS_BRACKETS.join(", "),
-    );
-  }, [settings.systemPrompt]);
-
   const addMessage = useCallback(
     async (message: Message) => {
       setMessages((prevMessages) => [...prevMessages, message]);
-    },
-    [currentChatRecord, messages],
-  );
-
-  const selectChat = useCallback(
-    async (chatId: string) => {
-      try {
-        const chatWithMessages = await clippyApi.getChatWithMessages(chatId);
-
-        if (chatWithMessages) {
-          setMessages(chatWithMessages.messages);
-          setCurrentChatRecord(chatWithMessages.chat);
-        }
-
-        await loadModel(
-          messagesToInitialPrompts(chatWithMessages?.messages || []),
-        );
-      } catch (error) {
-        console.error(error);
-      }
     },
     [currentChatRecord, messages],
   );
@@ -156,56 +135,75 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, [currentChatRecord, messages]);
 
   const loadModel = useCallback(
-    async (initialPrompts: LanguageModelPrompt[] = []) => {
+    async (options: LlamaServerStartOptions = {}) => {
+      if (isLoadingModelRef.current) return;
+      isLoadingModelRef.current = true;
+      setIsModelLoading(true);
       setIsModelLoaded(false);
+      setLoadedModelName(undefined);
 
       const selectedModel = settings.selectedModel
         ? models[settings.selectedModel]
         : undefined;
-      const useMtpBackend = Boolean(settings.useMtp && selectedModel?.mtpMode);
-
-      const options: LanguageModelCreateOptions = {
-        modelAlias: settings.selectedModel,
-        systemPrompt: getSystemPrompt(),
-        topK: settings.topK,
-        temperature: settings.temperature,
-        initialPrompts,
-      };
-
-      console.log("Loading model with options:", options);
+      if (!selectedModel?.downloaded) {
+        isLoadingModelRef.current = false;
+        setIsModelLoading(false);
+        throw new Error("Select a downloaded model before loading it");
+      }
 
       try {
-        if (useMtpBackend && settings.selectedModel) {
-          await electronAi
-            .destroy()
-            .catch((_error: unknown): void => undefined);
-          await clippyApi.startLlamaServer(settings.selectedModel);
-        } else {
-          await clippyApi.stopLlamaServer();
-          await electronAi.create(options);
-        }
+        await clippyApi.startLlamaServer(selectedModel.id, options);
         setIsModelLoaded(true);
+        setLoadedModelName(selectedModel.id);
       } catch (error) {
         console.error(error);
+        const details = await clippyApi
+          .getLlamaServerLastError()
+          .catch((): null => null);
 
         addMessage({
           id: crypto.randomUUID(),
-          children: <ErrorLoadModelMessageContent error={error} />,
+          children: (
+            <ErrorLoadModelMessageContent error={error} details={details} />
+          ),
           sender: "clippy",
           createdAt: Date.now(),
         });
+      } finally {
+        isLoadingModelRef.current = false;
+        setIsModelLoading(false);
       }
     },
-    [
-      settings.selectedModel,
-      settings.systemPrompt,
-      settings.topK,
-      settings.temperature,
-      settings.useMtp,
-      models,
-      messages,
-    ],
+    [settings.selectedModel, models, addMessage],
   );
+
+  const unloadModel = useCallback(async () => {
+    setIsModelLoading(true);
+    setIsModelLoaded(false);
+    setLoadedModelName(undefined);
+
+    try {
+      await clippyApi.stopLlamaServer();
+    } finally {
+      setIsModelLoading(false);
+    }
+  }, []);
+
+  const selectChat = useCallback(async (chatId: string) => {
+    try {
+      const chatWithMessages = await clippyApi.getChatWithMessages(chatId);
+
+      if (chatWithMessages) {
+        setMessages(chatWithMessages.messages);
+        setCurrentChatRecord(chatWithMessages.chat);
+      }
+
+      // The whole conversation is sent with every request, so switching
+      // chats needs no model reload.
+    } catch (error) {
+      console.error(error);
+    }
+  }, []);
 
   const deleteChat = useCallback(
     async (chatId: string) => {
@@ -252,42 +250,25 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     });
   }, [messages]);
 
-  // Load the model when the selected model changes
-  // or when the backend and generation settings change
+  // Loading is deliberately user-controlled so starting Clippy does not fill
+  // RAM/VRAM. Selecting another model unloads the current one, but never loads
+  // the replacement automatically.
   useEffect(() => {
-    if (debug?.simulateDownload) {
-      setIsModelLoaded(true);
-      return;
+    if (loadedModelName && loadedModelName !== settings.selectedModel) {
+      void unloadModel().catch((error) => {
+        console.error(error);
+      });
     }
+  }, [loadedModelName, settings.selectedModel, unloadModel]);
 
-    if (settings.selectedModel) {
-      loadModel();
-    } else if (!settings.selectedModel && isModelLoaded) {
-      Promise.all([electronAi.destroy(), clippyApi.stopLlamaServer()])
-        .then(() => {
-          setIsModelLoaded(false);
-        })
-        .catch((error) => {
-          console.error(error);
-        });
-    }
-  }, [
-    settings.selectedModel,
-    settings.systemPrompt,
-    settings.topK,
-    settings.temperature,
-    settings.useMtp,
-    models[settings.selectedModel || ""]?.downloaded,
-    models[settings.selectedModel || ""]?.mtpMode,
-  ]);
-
-  // If selectedModel is undefined or not available, set it to the first downloaded model
+  // If the selected model is gone (deleted, or its files were removed),
+  // fall back to the first downloaded model. A model that is downloading
+  // again keeps its selection.
   useEffect(() => {
-    if (
-      !settings.selectedModel ||
-      !models[settings.selectedModel] ||
-      !models[settings.selectedModel].downloaded
-    ) {
+    const selected = settings.selectedModel
+      ? models[settings.selectedModel]
+      : undefined;
+    if (!selected || (!selected.downloaded && !isModelDownloading(selected))) {
       const downloadedModel = Object.values(models).find(
         (model) => model.downloaded,
       );
@@ -296,7 +277,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         clippyApi.setState("settings.selectedModel", downloadedModel.name);
       }
     }
-  }, [models]);
+  }, [models, settings.selectedModel]);
 
   // At app startup, initially load the chat records from the main process
   useEffect(() => {
@@ -331,11 +312,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     });
 
     const downloadModelIfNoneReady = async () => {
-      await clippyApi.downloadModelByName("Gemma 3 (1B)");
-
-      setTimeout(async () => {
-        await clippyApi.updateModelState();
-      }, 500);
+      // Start with the smallest catalog model.
+      const family = MODEL_CATALOG.find((item) => item.id === "gemma-4-e2b");
+      if (!family) return;
+      const id = await clippyApi.ensureCatalogModel(
+        family.id,
+        family.defaultQuant,
+      );
+      await clippyApi.downloadModel(id);
     };
 
     void downloadModelIfNoneReady();
@@ -368,6 +352,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     status,
     setStatus,
     isModelLoaded,
+    isModelLoading,
+    loadedModelName,
+    loadModel,
+    unloadModel,
     isChatWindowOpen,
     setIsChatWindowOpen,
     answerReady,
@@ -411,15 +399,4 @@ function getPreviewFromMessages(messages: Message[]): string {
 
   // Remove newlines and limit to 100 characters
   return messages[0].content.replace(/\n/g, " ").substring(0, 100);
-}
-
-function messagesToInitialPrompts(messages: Message[]): LanguageModelPrompt[] {
-  return messages.map((message) => ({
-    role:
-      message.sender === "clippy"
-        ? ("assistant" as LanguageModelPromptRole)
-        : ("user" as LanguageModelPromptRole),
-    type: "text" as LanguageModelPromptType,
-    content: message.content || "",
-  }));
 }
