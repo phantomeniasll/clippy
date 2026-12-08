@@ -56,8 +56,15 @@ memory. The fork is tested and packaged on x86_64 Linux; the inherited
 upstream build workflow still covers the other desktop targets.
 
 Useful environment overrides: `CLIPPY_FIT_TARGET` (MiB of memory left free
-when fitting GPU layers, default 4096), `CLIPPY_QWEN38_DEVICE=cpu`, and
-`CLIPPY_QWEN38_MTP_DRAFT_TOKENS`.
+when fitting GPU layers, default 4096), `CLIPPY_QWEN38_DEVICE=cpu`,
+`CLIPPY_QWEN38_MTP_DRAFT_TOKENS`, `CLIPPY_QWEN4_GPU_LAYERS`, and
+`CLIPPY_QWEN4_MTP=1`.
+
+Qwen4 follows Unsloth's guide: the n-gram table stays on the CPU and is read
+from disk on demand (`--lazy-mode on`), with every other layer on the GPU.
+On ROCm, llama.cpp b13045 crashes the GPU in Qwen4's MTP path, so Clippy runs
+Qwen4 without MTP there (about 100 tokens/s with UD-Q2_K_XL on a Radeon 860M);
+`CLIPPY_QWEN4_MTP=1` forces MTP back on once upstream fixes it.
 
 ## Features
 

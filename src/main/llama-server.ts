@@ -73,7 +73,8 @@ class LlamaServerManager {
       // ran without MTP. Keep the known-good graph for that preset.
       speculative:
         Boolean(model?.speculative) &&
-        (model?.speculativeEnabled !== false || model?.preset === "qwen3.8"),
+        (model?.speculativeEnabled !== false || model?.preset === "qwen3.8") &&
+        !isQwen4MtpUnsafe(model),
       forceCpu: Boolean(options.forceCpu),
       contextSize: settings.contextSize || 16384,
     };
@@ -523,12 +524,14 @@ function getDeviceArgs(model: ManagedModel): string[] {
     case "qwen4":
       // Unsloth's recommended Qwen4 setup: keep the 11-22 GB n-gram table on
       // the CPU and read its rows from disk on demand (--lazy-mode on)
-      // instead of holding it in RAM.
+      // instead of holding it in RAM. --fit refuses to run once -ot is set,
+      // so place every other layer on the GPU explicitly; on the 860M the
+      // 13-20 GB of weights fit in its share of system memory.
       return [
         "--fit",
-        "on",
-        "--fit-target",
-        process.env.CLIPPY_FIT_TARGET || "4096",
+        "off",
+        "--gpu-layers",
+        process.env.CLIPPY_QWEN4_GPU_LAYERS || "all",
         "--load-mode",
         "mmap",
         "--lazy-mode",
@@ -750,6 +753,24 @@ function classifyFailure(
     hint: "See the log below for details.",
     canRetryOnCpu: true,
   };
+}
+
+/**
+ * llama.cpp b13045's Qwen4 MTP path faults on ROCm: with draft sampling on
+ * the GPU it emits garbage token ids, without it the GPU hits a page fault,
+ * and on the Radeon 860M that has hung the whole machine. Run Qwen4 without
+ * MTP there until upstream fixes it; CLIPPY_QWEN4_MTP=1 forces it back on.
+ */
+function isQwen4MtpUnsafe(model?: ManagedModel): boolean {
+  if (model?.preset !== "qwen4") return false;
+  if (process.env.CLIPPY_QWEN4_MTP === "1") return false;
+  const unsafe = process.env.CLIPPY_LLAMA_BACKEND?.toLowerCase() === "rocm";
+  if (unsafe) {
+    getLogger().warn(
+      "Qwen4 MTP is disabled on ROCm (llama.cpp b13045 GPU fault); set CLIPPY_QWEN4_MTP=1 to force it",
+    );
+  }
+  return unsafe;
 }
 
 function shouldUseCpuForQwen38(): boolean {
