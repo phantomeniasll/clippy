@@ -54,6 +54,9 @@ export function Chat({ style }: ChatProps) {
     setStreamingReasoningContent("");
     setStatus("thinking");
 
+    // What streamed so far, kept if the user aborts the answer.
+    const partial = { content: "", reasoning: "" };
+
     try {
       const requestUUID = crypto.randomUUID();
       setLastRequestUUID(requestUUID);
@@ -85,6 +88,7 @@ export function Chat({ style }: ChatProps) {
           filteredContent += chunk;
         }
 
+        partial.content = filteredContent;
         setStreamingMessageContent(filteredContent);
       };
 
@@ -118,6 +122,7 @@ export function Chat({ style }: ChatProps) {
           },
           (chunk) => {
             if (chunk.reasoningContent) {
+              partial.reasoning += chunk.reasoningContent;
               setStreamingReasoningContent(
                 (current) => current + chunk.reasoningContent,
               );
@@ -148,7 +153,19 @@ export function Chat({ style }: ChatProps) {
       }
     } catch (error) {
       console.error(error);
-      if (!abortedRef.current && !isAbortError(error)) {
+      if (abortedRef.current || isAbortError(error)) {
+        if (partial.content || partial.reasoning) {
+          await addMessage({
+            id: crypto.randomUUID(),
+            content: partial.content
+              ? `${partial.content} … (stopped)`
+              : "(stopped)",
+            reasoningContent: partial.reasoning || undefined,
+            sender: "clippy",
+            createdAt: Date.now(),
+          });
+        }
+      } else {
         await addMessage({
           id: crypto.randomUUID(),
           content: `Sorry, something went wrong: ${getErrorMessage(error)}`,
