@@ -39,6 +39,20 @@ interface StartConfig {
   contextSize: number;
 }
 
+/**
+ * Marks llama-server as the first process the kernel's OOM killer picks, so
+ * running out of memory ends the model rather than the desktop, browser or
+ * editor. Raising one's own child's score needs no privileges.
+ */
+function preferForOomKill(pid?: number) {
+  if (!pid || process.platform !== "linux") return;
+  try {
+    fs.writeFileSync(`/proc/${pid}/oom_score_adj`, "1000");
+  } catch (error) {
+    getLogger().warn("Could not raise llama-server's OOM score", error);
+  }
+}
+
 /** Prefer the Nix-provided binary; fall back to llama-server on PATH. */
 export function getLlamaServerExecutable(): string {
   return process.env.CLIPPY_LLAMA_SERVER || "llama-server";
@@ -51,6 +65,7 @@ class LlamaServerManager {
   /** Last config that started successfully, for crash recovery. */
   private lastGood: StartConfig | null = null;
   private crashed = false;
+  private oomKilled = false;
   private starting: { key: string; promise: Promise<void> } | null = null;
   private requests = new Map<string, AbortController>();
   private abortedRequests = new Set<string>();
@@ -143,6 +158,8 @@ class LlamaServerManager {
     this.child = child;
     this.port = port;
     this.crashed = false;
+    this.oomKilled = false;
+    preferForOomKill(child.pid);
 
     const onOutput = (data: Buffer) => {
       const text = data.toString().trimEnd();
@@ -163,6 +180,9 @@ class LlamaServerManager {
       if (this.child !== child) return;
       // An exit we did not ask for while a model was running is a crash.
       this.crashed = Boolean(this.active);
+      // SIGKILL we did not send is the kernel's OOM killer. Restarting the
+      // model would only push the system back into the same memory pressure.
+      this.oomKilled = this.crashed && signal === "SIGKILL";
       if (this.crashed) {
         this.lastError = classifyFailure(this.logTail, config.modelId, signal);
       }
@@ -248,7 +268,7 @@ class LlamaServerManager {
   /** Restarts the last working configuration once after a crash. */
   private async recoverFromCrash(): Promise<boolean> {
     const config = this.lastGood;
-    if (!config || !this.crashed) return false;
+    if (!config || !this.crashed || this.oomKilled) return false;
     getLogger().warn("llama-server crashed; restarting it once", config);
     this.crashed = false;
     const key = JSON.stringify(config);
@@ -694,8 +714,9 @@ function classifyFailure(
     return {
       ...base,
       kind: "out-of-memory",
-      title: "There is not enough memory for this model.",
-      hint: "Pick a smaller quant, lower the context size in Settings → Parameters, or retry on the CPU.",
+      title:
+        "There was not enough memory, so the model was stopped to keep your other apps running.",
+      hint: "Close large apps or pick a smaller quant, then load it again. Lowering the context size in Settings → Parameters also helps.",
       canRetryOnCpu: true,
     };
   }
